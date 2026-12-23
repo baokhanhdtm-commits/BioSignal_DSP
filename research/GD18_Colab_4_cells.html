@@ -1,0 +1,286 @@
+<!doctype html><meta charset="utf-8"><title>GD18 · EEG</title><style>body{max-width:1040px;margin:40px auto;padding:0 18px;background:#eff5fa;color:#152841;font:17px/1.55 Segoe UI,Arial}article{background:white;padding:18px;margin:18px 0;border-radius:14px}button{background:#007a70;color:white;border:none;padding:12px 18px;border-radius:8px;cursor:pointer;font-weight:bold}pre{overflow:auto;background:#102239;color:#d9f4fa;padding:16px;font:14px/1.55 Consolas,monospace}h2{font-size:19px}small{color:#08776d}</style><small>BIOSIGNAL DSP / GD18</small><h1>EEG · So sánh mô hình Alzheimer và đối chứng</h1>Chép lần lượt ô 46–49 vào cuối notebook. Chạy bằng CPU. Ô 47 lưu theo bộ đặc trưng và fold. Ô 49 chạy lại ba kịch bản độ nhạy. Dừng sau khi tạo GD18_Review.zip.<script>async function cp(b){let e=b.nextElementSibling;try{await navigator.clipboard.writeText(e.textContent);b.innerText='Đã sao chép'}catch{window.getSelection().selectAllChildren(e);b.innerText='Nhấn Ctrl+C'}}</script><article><h2>46. Khóa ID, đặc trưng và quy tắc đánh giá trước khi huấn luyện</h2><button onclick="cp(this)">Sao chép Cell 46</button><pre># 46. Khóa ID, đặc trưng và quy tắc đánh giá trước khi huấn luyện
+from pathlib import Path
+import json, hashlib, io, zipfile, platform, warnings
+import numpy as np, pandas as pd, sklearn, scipy, matplotlib.pyplot as plt
+from sklearn.pipeline import make_pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import StandardScaler
+from sklearn.feature_selection import VarianceThreshold, SelectKBest, f_classif
+from sklearn.linear_model import LogisticRegression
+from sklearn.svm import SVC
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import roc_auc_score, ConfusionMatrixDisplay
+from threadpoolctl import threadpool_limits
+
+root18 = Path(&#x27;/content/drive/MyDrive/BioSignal_DSP&#x27;)
+if not root18.is_dir():
+    from google.colab import drive
+    drive.mount(&#x27;/content/drive&#x27;)
+split18, v18, u18 = &#x27;7592f7489416&#x27;,&#x27;44ac29c31418&#x27;,&#x27;9a4b34d20ed1&#x27;
+froot18, res18 = root18/&#x27;03_Features&#x27;,root18/&#x27;05_Results&#x27;
+d18 = froot18/&#x27;EEG&#x27;/split18/v18
+e18 = froot18/&#x27;EEG_GD17_5&#x27;/split18/u18
+a18 = res18/&#x27;GD17_5&#x27;/split18/u18
+def require18(ok,msg):
+    if not ok: raise ValueError(msg)
+def read18(p):
+    return json.loads(p.read_text(encoding=&#x27;utf-8-sig&#x27;))
+def sha18(b):
+    return hashlib.sha256(b).hexdigest()
+def put18(p,b):
+    temp=p.with_suffix(p.suffix+&#x27;.tmp&#x27;)
+    temp.write_bytes(b)
+    temp.replace(p)
+def json18(p,data):
+    put18(p,json.dumps(data,ensure_ascii=False,indent=2,allow_nan=False).encode())
+def csv18(name,table):
+    put18(out18/(name+&#x27;.csv&#x27;),table.to_csv(index=False).encode(&#x27;utf-8-sig&#x27;))
+s18 = read18(res18/&#x27;GD17&#x27;/split18/v18/&#x27;summary.json&#x27;)
+t18 = read18(a18/&#x27;summary.json&#x27;)
+require18((s18[&#x27;tag&#x27;],t18[&#x27;tag&#x27;],t18[&#x27;parent&#x27;],t18[&#x27;split&#x27;],t18[&#x27;epochs&#x27;],t18[&#x27;excluded&#x27;])==
+          (v18,u18,v18,split18,8041,[]),&#x27;Kiểm tra GD17 và GD17.5&#x27;)
+def verified18(folder,name,report):
+    b=(folder/name).read_bytes()
+    require18(sha18(b)==report[&#x27;sha256&#x27;][name],&#x27;Sai SHA-256 &#x27;+name)
+    return b
+def table18(folder,name,report):
+    return pd.read_csv(io.BytesIO(verified18(folder,name,report)),index_col=&#x27;participant_id&#x27;,float_precision=&#x27;round_trip&#x27;)
+idx18=table18(e18,&#x27;eeg_index.csv&#x27;,t18)
+ids18=idx18.index
+require18(idx18.equals(table18(d18,&#x27;eeg_index.csv&#x27;,s18)) and ids18.is_unique and not ids18.hasnans
+          and idx18.Group.value_counts().to_dict()=={&#x27;A&#x27;:36,&#x27;C&#x27;:29},&#x27;Lệch người hoặc nhãn&#x27;)
+schema18=json.loads(verified18(d18,&#x27;eeg_feature_schema.json&#x27;,s18))
+alt18=json.loads(verified18(e18,&#x27;feature_schema.json&#x27;,t18))
+sf18=root18/&#x27;01_Datasets/metadata/splits&#x27;/split18/&#x27;eeg_splits.csv&#x27;
+require18(sha18(sf18.read_bytes())==schema18[&#x27;config&#x27;][&#x27;input_hashes&#x27;][&#x27;eeg_splits.csv&#x27;]
+          and pd.read_csv(sf18,index_col=&#x27;participant_id&#x27;).sort_index().equals(idx18),&#x27;Lệch GD12&#x27;)
+Y18=idx18.Group.eq(&#x27;A&#x27;).astype(int).to_numpy()
+K18=idx18.outer_fold.to_numpy()
+require18(set(K18)==set(range(1,6)) and len(Y18)==65,&#x27;Sai fold ngoài&#x27;)
+for k in range(1,6):
+    h=idx18[f&#x27;inner_for_outer_{k}&#x27;].to_numpy()
+    require18(sum(K18==k)==13 and np.array_equal(h==0,K18==k) and set(h)==set(range(5))
+              and all(len(np.unique(Y18[h==j]))==2 for j in range(5)),&#x27;Sai fold trong&#x27;)
+quality18=table18(a18,&#x27;person_quality.csv&#x27;,t18)
+require18(quality18.index.equals(ids18) and quality18.usable.sum()==8041,&#x27;Lệch QC&#x27;)
+width18={&#x27;compact20&#x27;:20,&#x27;compact19&#x27;:19,&#x27;regional95&#x27;:95,&#x27;full361&#x27;:361,
+         &#x27;alpha_flags19&#x27;:19,&#x27;reference14&#x27;:14,&#x27;crop14&#x27;:14,&#x27;filter14&#x27;:14}
+X18={}
+for name,w in width18.items():
+    if name in (&#x27;compact19&#x27;,&#x27;full361&#x27;):
+        small=name==&#x27;compact19&#x27;
+        df=table18(d18,&#x27;eeg_compact.csv&#x27; if small else &#x27;eeg_features.csv&#x27;,s18)
+        cols=schema18[&#x27;compact_columns&#x27; if small else &#x27;columns&#x27;]
+    else:
+        df=table18(e18,name+&#x27;.csv&#x27;,t18)
+        cols=alt18[&#x27;columns&#x27;][name]
+    require18(df.index.equals(ids18) and list(df)==cols and df.columns.is_unique and df.shape==(65,w)
+              and not set(cols).intersection(idx18.columns) and not np.isinf(df.to_numpy()).any(),name)
+    X18[name]=df
+np.testing.assert_allclose(X18[&#x27;compact20&#x27;].iloc[:,:19],X18[&#x27;compact19&#x27;],equal_nan=True)
+np.testing.assert_allclose(X18[&#x27;compact20&#x27;].alpha_coverage,X18[&#x27;alpha_flags19&#x27;].mean(axis=1))
+grid18={&#x27;LR&#x27;:[.1,1.],&#x27;SVM_linear&#x27;:[.1,1.],&#x27;SVM_RBF&#x27;:[1.,10.],&#x27;RF&#x27;:[2,5]}
+plan18=dict(revision=&#x27;gd18.1&#x27;,split=split18,parent=[v18,u18],hashes=[s18[&#x27;sha256&#x27;],t18[&#x27;sha256&#x27;]],
+    positive=&#x27;A&#x27;,primary=&#x27;compact20&#x27;,baseline=&#x27;compact19&#x27;,grid=grid18,seed=42,trees=120,
+    parameter=&#x27;C for LR/SVM, min_samples_leaf for RF. Balanced weights, RBF gamma=scale&#x27;,
+    selection=&#x27;mean inner balanced accuracy, then macro F1, then declaration order. No outer tuning.&#x27;,
+    transform=&#x27;training median, constants removed, z-score; ANOVA top 10 for regional95 and full361 only&#x27;,
+    sensitivity=[&#x27;sub-030&#x27;,&#x27;sub-064&#x27;],versions=[platform.python_version(),sklearn.__version__,np.__version__,scipy.__version__,pd.__version__])
+tag18=sha18(json.dumps(plan18,sort_keys=True).encode())[:12]
+out18=res18/&#x27;GD18&#x27;/split18/tag18
+cache18=out18/&#x27;checkpoints&#x27;
+cache18.mkdir(parents=True,exist_ok=True)
+json18(out18/&#x27;protocol.json&#x27;,plan18)
+print(&#x27;GD18&#x27;,tag18,&#x27;• A = Alzheimer, C = đối chứng • 65 người&#x27;)
+print(pd.crosstab(K18,idx18.Group,margins=True).to_string())
+print(pd.DataFrame([(n,x.shape[1],int(x.isna().sum().sum())) for n,x in X18.items()],
+                   columns=[&#x27;Bộ&#x27;,&#x27;Biến&#x27;,&#x27;Ô thiếu&#x27;]).to_string(index=False))
+print(&#x27;Compact20 là phân tích chính. Các bộ khác dùng để đối chiếu. Chưa fit dữ liệu.&#x27;)
+</pre></article><article><h2>47. Nested CV 5 × 4 theo người, lựa chọn trong vòng trong và lưu checkpoint</h2><button onclick="cp(this)">Sao chép Cell 47</button><pre># 47. Nested CV 5 × 4 theo người, lựa chọn trong vòng trong và lưu checkpoint
+def pipe18(name,algo,param):
+    steps=[SimpleImputer(strategy=&#x27;median&#x27;,keep_empty_features=True),VarianceThreshold(),StandardScaler()]
+    if width18[name]&gt;20:
+        steps.append(SelectKBest(f_classif,k=10))
+    if algo==&#x27;LR&#x27;:
+        clf=LogisticRegression(C=param,class_weight=&#x27;balanced&#x27;,max_iter=4000,random_state=42)
+    elif algo==&#x27;RF&#x27;:
+        clf=RandomForestClassifier(n_estimators=120,min_samples_leaf=param,class_weight=&#x27;balanced&#x27;,random_state=42,n_jobs=1)
+    else:
+        clf=SVC(kernel=&#x27;linear&#x27; if algo==&#x27;SVM_linear&#x27; else &#x27;rbf&#x27;,C=param,gamma=&#x27;scale&#x27;,class_weight=&#x27;balanced&#x27;)
+    return make_pipeline(*steps,clf)
+def metrics18(y,p):
+    tn,fp,fn,tp=np.bincount(2*np.asarray(y,int)+np.asarray(p,int),minlength=4).tolist()
+    rec=tp/(tp+fn)
+    spec=tn/(tn+fp)
+    f=2*tp/(2*tp+fp+fn)
+    return dict(n=len(y),BA=(rec+spec)/2,Macro_F1=(f+2*tn/(2*tn+fp+fn))/2,
+                Recall_A=rec,Specificity=spec,Precision_A=tp/max(1,tp+fp),F1_A=f,
+                Accuracy=(tp+tn)/len(y),TN=tn,FP=fp,FN=fn,TP=tp)
+def order18(item):
+    return (item[&#x27;inner_BA&#x27;],item[&#x27;inner_macro&#x27;])
+def job18(name,k,drop=()):
+    path=cache18/(name+&#x27;_&#x27;+str(k)+&#x27;_&#x27;+&#x27;-&#x27;.join(drop)+&#x27;.json&#x27;)
+    use=~ids18.isin(drop)
+    test=use&amp;(K18==k)
+    train=use&amp;(K18!=k)
+    h=idx18[f&#x27;inner_for_outer_{k}&#x27;].to_numpy()
+    require18(not (test&amp;train).any() and (h[train]&gt;0).all() and len(np.unique(Y18[test]))==2,&#x27;Sai outer&#x27;)
+    if path.exists():
+        saved=read18(path)
+        require18(saved[&#x27;tag&#x27;]==tag18 and saved[&#x27;test_ids&#x27;]==ids18[test].tolist() and
+                  saved[&#x27;train_ids&#x27;]==ids18[train].tolist() and saved[&#x27;set&#x27;]==name,&#x27;Sai checkpoint&#x27;)
+        return saved
+    X=X18[name].to_numpy()
+    logs,results=[],[]
+    for algo,values in grid18.items():
+        pool=[]
+        for param in values:
+            inner=[]
+            for j in range(1,5):
+                fit=train&amp;(h!=j)
+                val=train&amp;(h==j)
+                require18(len(np.unique(Y18[fit]))==len(np.unique(Y18[val]))==2,&#x27;Fold thiếu lớp&#x27;)
+                pipe=pipe18(name,algo,param).fit(X[fit],Y18[fit])
+                inner.append(metrics18(Y18[val],pipe.predict(X[val])))
+            row=dict(feature_set=name,fold=k,algo=algo,param=param,
+                     inner_BA=float(np.mean([u[&#x27;BA&#x27;] for u in inner])),
+                     inner_macro=float(np.mean([u[&#x27;Macro_F1&#x27;] for u in inner])))
+            logs.append(row)
+            pool.append(row)
+        best=max(pool,key=order18)
+        pipe=pipe18(name,algo,best[&#x27;param&#x27;]).fit(X[train],Y18[train])
+        score=pipe.decision_function(X[test]) if algo.startswith(&#x27;SVM&#x27;) else pipe.predict_proba(X[test])[:,1]
+        pred=pipe.predict(X[test])
+        results.append(dict(**best,score=score.tolist(),pred=pred.tolist(),
+                       selected=pipe[:-1].get_feature_names_out(X18[name].columns).tolist()))
+    data=dict(tag=tag18,set=name,test_ids=ids18[test].tolist(),train_ids=ids18[train].tolist(),logs=logs,results=results)
+    json18(path,data)
+    return data
+jobs18={}
+with threadpool_limits(limits=1):
+    for n,name in enumerate(width18,1):
+        jobs18[name]=[job18(name,k) for k in range(1,6)]
+        print(n,&#x27;/ 8 •&#x27;,name,&#x27;• 5/5 fold&#x27;,flush=True)
+csv18(&#x27;inner_search&#x27;,pd.DataFrame([r for jobs in jobs18.values() for job in jobs for r in job[&#x27;logs&#x27;]]))
+print(&#x27;Hoàn tất 40 checkpoint. Cell 48 sẽ đánh giá dự đoán ngoài fold.&#x27;)
+</pre></article><article><h2>48. Tổng hợp dự đoán ngoài fold và phân tích sai số theo người</h2><button onclick="cp(this)">Sao chép Cell 48</button><pre># 48. Tổng hợp dự đoán ngoài fold và phân tích sai số theo người
+def evaluate18(jobs,algo=&#x27;inner_choice&#x27;):
+    label=jobs[0][&#x27;set&#x27;]
+    rows,folds=[],[]
+    for job in jobs:
+        best=max([r for r in job[&#x27;results&#x27;] if algo==&#x27;inner_choice&#x27; or r[&#x27;algo&#x27;]==algo],key=order18)
+        ids=job[&#x27;test_ids&#x27;]
+        actual=idx18.loc[ids,&#x27;Group&#x27;].eq(&#x27;A&#x27;).astype(int).to_numpy()
+        pred=np.asarray(best[&#x27;pred&#x27;])
+        require18(len(pred)==len(ids) and np.isfinite(best[&#x27;score&#x27;]).all(),&#x27;Lỗi OOF&#x27;)
+        info=dict(feature_set=label,policy=algo,fold=best[&#x27;fold&#x27;],chosen=best[&#x27;algo&#x27;],param=best[&#x27;param&#x27;])
+        folds.append(dict(**info,**metrics18(actual,pred),AUC=roc_auc_score(actual,best[&#x27;score&#x27;])))
+        for pid,y,p,sc in zip(ids,actual,pred,best[&#x27;score&#x27;]):
+            rows.append(dict(**info,participant_id=pid,y=int(y),pred=int(p),score=sc,
+                             result=(&#x27;TN&#x27;,&#x27;FP&#x27;,&#x27;FN&#x27;,&#x27;TP&#x27;)[int(2*y+p)]))
+    oof=pd.DataFrame(rows)
+    require18(oof.participant_id.is_unique and len(oof)==sum(len(j[&#x27;test_ids&#x27;]) for j in jobs),&#x27;Lặp người&#x27;)
+    folds=pd.DataFrame(folds)
+    summ=dict(feature_set=label,policy=algo,**metrics18(oof.y,oof.pred),
+              BA_fold_mean=folds.BA.mean(),BA_fold_sd=folds.BA.std(),AUC_fold_mean=folds.AUC.mean())
+    return oof,folds,summ
+runs18=[evaluate18(jobs,alg) for jobs in jobs18.values() for alg in [&#x27;inner_choice&#x27;,*grid18]]
+oof18=pd.concat([z[0] for z in runs18],ignore_index=True)
+fold18=pd.concat([z[1] for z in runs18],ignore_index=True)
+board18=pd.DataFrame([z[2] for z in runs18])
+require18(len(board18)==40 and board18.n.eq(65).all() and len(oof18)==2600,&#x27;Thiếu dự đoán&#x27;)
+main18=runs18[0][0].set_index(&#x27;participant_id&#x27;).loc[ids18]
+require18(np.array_equal(main18.y,Y18) and np.array_equal(main18.fold,K18),&#x27;Sai OOF&#x27;)
+base18=runs18[5][0].set_index(&#x27;participant_id&#x27;).loc[ids18]
+audit18=main18.join(quality18[[&#x27;usable&#x27;,&#x27;retained&#x27;,&#x27;unique_seconds&#x27;,&#x27;alpha_coverage&#x27;,&#x27;review&#x27;]])
+audit18[&#x27;compact19_result&#x27;]=base18.result
+errors18=audit18[audit18.pred!=audit18.y]
+for name,frame in [(&#x27;oof_predictions&#x27;,oof18),(&#x27;fold_metrics&#x27;,fold18),(&#x27;benchmark&#x27;,board18),
+                   (&#x27;primary_audit&#x27;,audit18.reset_index()),(&#x27;primary_errors&#x27;,errors18.reset_index())]:
+    csv18(name,frame)
+print(&#x27;Chính • Compact20, chọn thuật toán theo vòng trong&#x27;)
+print(runs18[0][1][[&#x27;fold&#x27;,&#x27;chosen&#x27;,&#x27;param&#x27;,&#x27;BA&#x27;,&#x27;Recall_A&#x27;,&#x27;Specificity&#x27;,&#x27;AUC&#x27;]].round(3).to_string(index=False))
+print(&#x27;Đối chiếu theo bộ đặc trưng • AUC trung bình 5 fold, không gộp điểm SVM với xác suất&#x27;)
+print(board18.query(&quot;policy==&#x27;inner_choice&#x27;&quot;)[[&#x27;feature_set&#x27;,&#x27;BA&#x27;,&#x27;Recall_A&#x27;,&#x27;Specificity&#x27;,&#x27;Macro_F1&#x27;,&#x27;AUC_fold_mean&#x27;,&#x27;BA_fold_sd&#x27;]].round(4).to_string(index=False))
+print(&#x27;Balanced Accuracy theo thuật toán, đã chọn tham số ở vòng trong&#x27;)
+print(board18[board18.policy!=&#x27;inner_choice&#x27;].pivot(index=&#x27;feature_set&#x27;,columns=&#x27;policy&#x27;,values=&#x27;BA&#x27;).round(3).to_string())
+print(&#x27;Lỗi Compact20 theo nhãn thật • FN bỏ sót A, FP dự đoán nhầm C thành A&#x27;)
+print(errors18[[&#x27;fold&#x27;,&#x27;result&#x27;,&#x27;usable&#x27;,&#x27;alpha_coverage&#x27;,&#x27;compact19_result&#x27;]].round(3).to_string())
+fig18,axes18=plt.subplots(1,2,figsize=(11,4),layout=&#x27;constrained&#x27;)
+ConfusionMatrixDisplay.from_predictions(Y18,main18.pred,labels=[0,1],display_labels=[&#x27;C&#x27;,&#x27;A&#x27;],ax=axes18[0],colorbar=False,cmap=&#x27;Blues&#x27;)
+axes18[0].set(title=&#x27;Compact20 • Dự đoán ngoài fold&#x27;,xlabel=&#x27;Dự đoán&#x27;,ylabel=&#x27;Nhãn gốc&#x27;)
+for j in [0,5]:
+    ff=runs18[j][1]
+    axes18[1].plot(ff.fold,ff.BA,marker=&#x27;o&#x27;,label=ff.feature_set.iloc[0])
+axes18[1].set(xlabel=&#x27;Fold ngoài&#x27;,ylabel=&#x27;Balanced Accuracy&#x27;,xticks=range(1,6),ylim=(0,1.05))
+axes18[1].legend()
+axes18[1].grid(alpha=.25)
+fig18.savefig(out18/&#x27;comparison.png&#x27;,dpi=150)
+plt.show()
+plt.close(fig18)
+</pre></article><article><h2>49. Khoảng bất định, huấn luyện lại khi tạm bỏ ca ít epoch và xuất ZIP review</h2><button onclick="cp(this)">Sao chép Cell 49</button><pre># 49. Khoảng bất định, huấn luyện lại khi tạm bỏ ca ít epoch và xuất ZIP review
+def intervals18():
+    rng=np.random.default_rng(42)
+    def draws(cls):
+        pos=np.where(Y18==cls)[0]
+        return rng.choice(pos,size=(5000,len(pos)),replace=True)
+    a,c=draws(1),draws(0)
+    def rates(p):
+        return p[a].mean(axis=1),1-p[c].mean(axis=1)
+    rec,spec=rates(main18.pred.to_numpy())
+    r0,s0=rates(base18.pred.to_numpy())
+    b=(rec+spec)/2
+    values={&#x27;BA&#x27;:b,&#x27;Recall_A&#x27;:rec,&#x27;Specificity&#x27;:spec,&#x27;Accuracy&#x27;:(rec*36+spec*29)/65,
+            &#x27;BA_difference_20_minus_19&#x27;:b-(r0+s0)/2}
+    actual=runs18[0][2].copy()
+    actual[&#x27;BA_difference_20_minus_19&#x27;]=actual[&#x27;BA&#x27;]-runs18[5][2][&#x27;BA&#x27;]
+    return pd.DataFrame([dict(metric=k,estimate=actual[k],p025=np.quantile(v,.025),p975=np.quantile(v,.975))
+                         for k,v in values.items()])
+ci18=intervals18()
+print(&#x27;Bootstrap phân tầng trên dự đoán cố định, 5.000 lượt. Chưa bao gồm bất định do huấn luyện lại.&#x27;)
+print(ci18.round(4).to_string(index=False))
+csv18(&#x27;oof_intervals&#x27;,ci18)
+sense18=[]
+sensrows18=[]
+with threadpool_limits(limits=1):
+    for drop in [(),(&#x27;sub-030&#x27;,),(&#x27;sub-064&#x27;,),(&#x27;sub-030&#x27;,&#x27;sub-064&#x27;)]:
+        keep=ids18[~ids18.isin(drop)]
+        trial=[job18(&#x27;compact20&#x27;,k,drop) for k in range(1,6)]
+        oof,folds,row=evaluate18(trial)
+        paired=oof.set_index(&#x27;participant_id&#x27;).loc[keep]
+        require18(len(oof)==len(keep) and np.array_equal(paired.y,main18.loc[keep,&#x27;y&#x27;]),&#x27;Lỗi đối chiếu&#x27;)
+        before=metrics18(paired.y,main18.loc[keep,&#x27;pred&#x27;])
+        case=&#x27;+&#x27;.join(drop) or &#x27;all65&#x27;
+        sense18.append(dict(excluded=case,n=len(keep),BA_original_same_people=before[&#x27;BA&#x27;],
+            BA_refit=row[&#x27;BA&#x27;],Recall_A=row[&#x27;Recall_A&#x27;],Specificity=row[&#x27;Specificity&#x27;],
+            changed=int((paired.pred!=main18.loc[keep,&#x27;pred&#x27;]).sum())))
+        sensrows18.append(oof.assign(scenario=case))
+sens18=pd.DataFrame(sense18)
+print(&#x27;Độ nhạy • chỉ loại tạm trong từng thí nghiệm&#x27;)
+print(sens18.round(4).to_string(index=False))
+csv18(&#x27;sensitivity&#x27;,sens18)
+csv18(&#x27;sensitivity_predictions&#x27;,pd.concat(sensrows18))
+csv18(&#x27;selected_columns&#x27;,pd.DataFrame([dict(feature_set=name,fold=r[&#x27;fold&#x27;],algo=r[&#x27;algo&#x27;],columns=&#x27;|&#x27;.join(r[&#x27;selected&#x27;]))
+    for name,jobs in jobs18.items() for job in jobs for r in job[&#x27;results&#x27;]]))
+summary18=dict(stage=&#x27;GD18&#x27;,status=&#x27;REVIEW&#x27;,tag=tag18,split=split18,primary=runs18[0][2],
+    baseline=runs18[5][2],participants=65,excluded_main=[],outer_folds=5,inner_folds=4,
+    final_model_exported=False,external_test=False,
+    note=&#x27;Exploratory internal CV. Prior EEG summaries included all subjects. No deployment model chosen.&#x27;)
+json18(out18/&#x27;summary.json&#x27;,summary18)
+put18(out18/&#x27;README.txt&#x27;,(&#x27;A=1, C=0. BA = (Recall A + Specificity)/2. Báo cáo chính dùng compact20 / inner_choice. &#x27;
+    &#x27;AUC lấy trung bình theo fold. Score SVM là khoảng cách quyết định. Các điểm không phải xác suất bệnh. &#x27;
+    &#x27;Bảng so sánh chỉ dùng khảo sát. Bootstrap có điều kiện trên dự đoán OOF cố định. &#x27;
+    &#x27;Chưa có kiểm thử ngoài. Không dùng cho chẩn đoán.&#x27;).encode(&#x27;utf8&#x27;))
+names18=[&#x27;protocol.json&#x27;,&#x27;inner_search.csv&#x27;,&#x27;oof_predictions.csv&#x27;,&#x27;fold_metrics.csv&#x27;,&#x27;benchmark.csv&#x27;,
+         &#x27;primary_audit.csv&#x27;,&#x27;primary_errors.csv&#x27;,&#x27;comparison.png&#x27;,&#x27;oof_intervals.csv&#x27;,&#x27;sensitivity.csv&#x27;,
+         &#x27;sensitivity_predictions.csv&#x27;,&#x27;selected_columns.csv&#x27;,&#x27;summary.json&#x27;,&#x27;README.txt&#x27;]
+archive18=out18/&#x27;GD18_Review.zip&#x27;
+temp18=archive18.with_suffix(&#x27;.tmp&#x27;)
+with zipfile.ZipFile(temp18,&#x27;w&#x27;,zipfile.ZIP_DEFLATED) as z:
+    for name in names18:z.write(out18/name,name)
+    z.writestr(&#x27;SHA256.json&#x27;,json.dumps({n:sha18((out18/n).read_bytes()) for n in names18},indent=2))
+with zipfile.ZipFile(temp18) as z:
+    require18(z.testzip() is None and all(sha18(z.read(n))==h for n,h in json.loads(z.read(&#x27;SHA256.json&#x27;)).items()),&#x27;ZIP lỗi&#x27;)
+temp18.replace(archive18)
+print(&#x27;GD18 • REVIEW • Chưa chọn hay xuất mô hình triển khai. Dừng tại đây.&#x27;)
+print(archive18)</pre></article>

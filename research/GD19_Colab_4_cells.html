@@ -1,0 +1,194 @@
+<!doctype html><meta charset="utf-8"><title>GD19 · EEG</title><style>body{max-width:1040px;margin:40px auto;padding:0 18px;background:#eff5fa;color:#152841;font:17px/1.55 Segoe UI,Arial}article{background:white;padding:18px;margin:18px 0;border-radius:14px}button{background:#007a70;color:white;border:none;padding:12px 18px;border-radius:8px;cursor:pointer;font-weight:bold}pre{overflow:auto;background:#102239;color:#d9f4fa;padding:16px;font:14px/1.55 Consolas,monospace}h2{font-size:19px}small{color:#08776d}</style><small>BIOSIGNAL DSP / GD19</small><h1>EEG · Huấn luyện và xuất mô hình</h1>Chép Cell 54–57 vào cuối notebook hiện tại. Dùng CPU và Drive đã chạy GD17–18.5. Chạy theo thứ tự, dừng khi có <b>GD19_Review.zip</b>.<script>async function cp(b){let e=b.nextElementSibling;try{await navigator.clipboard.writeText(e.textContent);b.innerText='Đã sao chép'}catch{window.getSelection().selectAllChildren(e);b.innerText='Nhấn Ctrl+C'}}</script><article><h2>54. Khóa dữ liệu GD18.5 và đo ảnh hưởng của F4 trên cùng 5 fold</h2><button onclick="cp(this)">Sao chép Cell 54</button><pre># 54. Khóa dữ liệu GD18.5 và đo ảnh hưởng của F4 trên cùng 5 fold
+from pathlib import Path
+import io, json, zipfile, hashlib, platform, sys, subprocess, tempfile
+from importlib.metadata import version
+import numpy as np, pandas as pd, joblib
+from sklearn.pipeline import make_pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.feature_selection import VarianceThreshold
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC
+from sklearn.metrics import balanced_accuracy_score, confusion_matrix
+
+root19=Path(&#x27;/content/drive/MyDrive/BioSignal_DSP&#x27;)
+if not root19.is_dir():
+    from google.colab import drive
+    drive.mount(&#x27;/content/drive&#x27;)
+split19,prev19,src19=&#x27;7592f7489416&#x27;,&#x27;37d476bc865c&#x27;,&#x27;9a4b34d20ed1&#x27;
+res19=root19/&#x27;05_Results&#x27;
+def check19(ok,msg):
+    if not ok: raise ValueError(msg)
+def sha19(b):
+    return hashlib.sha256(b).hexdigest()
+def enc19(obj):
+    return json.dumps(obj,ensure_ascii=False,allow_nan=False,indent=2).encode()
+def csv19(b):
+    return pd.read_csv(io.BytesIO(b),float_precision=&#x27;round_trip&#x27;)
+archive19=(res19/&#x27;GD18_5&#x27;/split19/prev19/&#x27;GD18_5_Review.zip&#x27;).read_bytes()
+parent19=sha19(archive19)
+check19(parent19==&#x27;86a4a289a05affd6e95e259e6f653dc512680ad73d66a6f0e2e43d6d5db6bd63&#x27;,
+        &#x27;ZIP khác bản Colab đã duyệt. Kiểm tra lại phiên GD18.5 trước khi chạy.&#x27;)
+with zipfile.ZipFile(io.BytesIO(archive19)) as z:
+    hashes19=json.loads(z.read(&#x27;SHA256.json&#x27;))
+    pack19={n:z.read(n) for n in hashes19}
+    check19(z.testzip() is None and all(sha19(b)==hashes19[n] for n,b in pack19.items()),&#x27;ZIP GD18.5 lỗi&#x27;)
+summary19=json.loads(pack19[&#x27;summary.json&#x27;])
+protocol19=json.loads(pack19[&#x27;protocol.json&#x27;])
+check19(summary19[&#x27;tag&#x27;]==prev19 and summary19[&#x27;split&#x27;]==split19 and summary19[&#x27;participants&#x27;]==65
+        and summary19[&#x27;configuration&#x27;]==[&#x27;AlphaFlags19&#x27;,&#x27;RBF&#x27;] and summary19[&#x27;candidate&#x27;][&#x27;code&#x27;]==&#x27;A&#x27;
+        and summary19[&#x27;candidate&#x27;][&#x27;C&#x27;]==1.0,&#x27;Sai cấu hình đã duyệt&#x27;)
+def original19(n,report=False):
+    base=res19/&#x27;GD17_5&#x27; if report else root19/&#x27;03_Features/EEG_GD17_5&#x27;
+    b=(base/split19/src19/n).read_bytes()
+    check19(sha19(b)==protocol19[&#x27;sha&#x27;][n],&#x27;Sai nguồn &#x27;+n)
+    return b
+ix19=csv19(original19(&#x27;eeg_index.csv&#x27;)).set_index(&#x27;participant_id&#x27;)
+pd.testing.assert_frame_equal(ix19,csv19(pack19[&#x27;index.csv&#x27;]).set_index(&#x27;participant_id&#x27;))
+X19=csv19(original19(&#x27;alpha_flags19.csv&#x27;)).set_index(&#x27;participant_id&#x27;)
+cols19=list(X19)
+channels19=[s.removeprefix(&#x27;alpha_&#x27;) for s in cols19]
+check19(ix19.index.is_unique and ix19.index.equals(X19.index) and X19.shape==(65,19)
+        and ix19.Group.value_counts().to_dict()=={&#x27;A&#x27;:36,&#x27;C&#x27;:29} and cols19==protocol19[&#x27;columns&#x27;][:19]
+        and X19.isna().sum().sum()==1 and X19.fillna(0).isin([0,1]).all().all(),&#x27;Sai dữ liệu&#x27;)
+pd.testing.assert_frame_equal(X19,csv19(pack19[&#x27;combined33.csv&#x27;]).set_index(&#x27;participant_id&#x27;)[cols19])
+audit19=csv19(original19(&#x27;alpha_audit.csv&#x27;,True))
+check19(len(audit19)==1235 and audit19.fit_status.isin([&#x27;alpha&#x27;,&#x27;no_alpha&#x27;,&#x27;failed&#x27;]).all(),&#x27;Sai FOOOF&#x27;)
+flags19=audit19.pivot(index=&#x27;participant_id&#x27;,columns=&#x27;channel&#x27;,values=&#x27;fit_status&#x27;).loc[X19.index,channels19]
+np.testing.assert_equal(flags19.apply(lambda s:s.map({&#x27;alpha&#x27;:1.,&#x27;no_alpha&#x27;:0.})).to_numpy(),X19.to_numpy())
+cfg19=json.loads(original19(&#x27;config.json&#x27;,True))
+y19=ix19.Group.eq(&#x27;A&#x27;).astype(int)
+fold19=ix19.outer_fold
+check19(fold19.value_counts().to_dict()=={k:13 for k in range(1,6)},&#x27;Sai fold&#x27;)
+def pipeline19():
+    return make_pipeline(SimpleImputer(strategy=&#x27;median&#x27;,keep_empty_features=True),VarianceThreshold(),
+        StandardScaler(),SVC(C=1.,kernel=&#x27;rbf&#x27;,gamma=&#x27;scale&#x27;,class_weight=&#x27;balanced&#x27;,random_state=42))
+def sensitivity19(x):
+    p=np.full(len(x),-1)
+    for k in range(1,6):
+        val=fold19.eq(k)
+        p[val]=pipeline19().fit(x.loc[~val],y19.loc[~val]).predict(x.loc[val])
+    check19((p&gt;=0).all(),&#x27;Thiếu OOF&#x27;)
+    return dict(BA=float(balanced_accuracy_score(y19,p)),matrix=confusion_matrix(y19,p,labels=[0,1]).tolist())
+sens19={&#x27;all19&#x27;:sensitivity19(X19),&#x27;without_F4&#x27;:sensitivity19(X19.drop(columns=&#x27;alpha_F4&#x27;))}
+print(&#x27;65 người • 19 kênh • 1.235 trạng thái khớp • số ô thiếu&#x27;,X19.isna().sum().sum())
+print(pd.crosstab(ix19.Group,X19.alpha_F4.fillna(-1)).to_string())
+print(&#x27;C cố định sau lựa chọn, chỉ phân tích độ nhạy trên cùng dữ liệu&#x27;,sens19)
+</pre></article><article><h2>55. Huấn luyện pipeline cuối trên đủ 65 người</h2><button onclick="cp(this)">Sao chép Cell 55</button><pre># 55. Huấn luyện pipeline cuối trên đủ 65 người
+env19={pkg:version(pkg) for pkg in [&#x27;numpy&#x27;,&#x27;scipy&#x27;,&#x27;pandas&#x27;,&#x27;scikit-learn&#x27;,&#x27;joblib&#x27;,&#x27;threadpoolctl&#x27;]}
+print(&#x27;Python&#x27;,platform.python_version(),env19)
+if env19[&#x27;scikit-learn&#x27;]!=protocol19[&#x27;versions&#x27;][-1]:
+    print(&#x27;Lưu ý phiên bản scikit-learn khác GD18.5. Dùng đúng requirements khi nạp lại.&#x27;)
+def validate19(x):
+    check19(isinstance(x,pd.DataFrame) and list(x)==cols19 and len(x)&gt;0,&#x27;Sai tên hoặc thứ tự kênh&#x27;)
+    check19(x.fillna(0).isin([0,1]).all().all() and x.isna().sum(axis=1).max()&lt;=1,&#x27;Cờ Alpha hoặc số ô thiếu không hợp lệ&#x27;)
+    return x.astype(float)
+model19=pipeline19().fit(validate19(X19),y19)
+svc19=model19[-1]
+check19(svc19.classes_.tolist()==[0,1] and svc19.fit_status_==0 and model19.n_features_in_==19,&#x27;Fit lỗi&#x27;)
+active19=model19[:-1].get_feature_names_out().tolist()
+buf19=io.BytesIO()
+joblib.dump(model19,buf19,compress=3)
+binary19=buf19.getvalue()
+digest19=sha19(binary19)
+print(&#x27;Fit hoàn tất • biến sau loại hằng&#x27;,len(active19),&#x27;• support vectors [C,A]&#x27;,svc19.n_support_.tolist())
+print(&#x27;SHA256&#x27;,digest19)
+print(&#x27;Không tính hiệu suất trên dữ liệu vừa fit.&#x27;)
+
+</pre></article><article><h2>56. Kiểm tra nạp lại trong tiến trình Python mới và tạo ca kiểm thử</h2><button onclick="cp(this)">Sao chép Cell 56</button><pre># 56. Kiểm tra nạp lại trong tiến trình Python mới và tạo ca kiểm thử
+def verify19(binary):
+    check19(sha19(binary)==digest19,&#x27;Sai hash mô hình&#x27;)
+    with tempfile.TemporaryDirectory() as d:
+        folder=Path(d)
+        (folder/&#x27;model.joblib&#x27;).write_bytes(binary)
+        X19.to_csv(folder/&#x27;x.csv&#x27;,index=False)
+        cmd=&#x27;&#x27;&#x27;import pandas as pd, numpy as np, joblib
+x=pd.read_csv(&#x27;x.csv&#x27;,dtype=float)
+m=joblib.load(&#x27;model.joblib&#x27;)
+assert list(m.feature_names_in_)==list(x)
+np.savez(&#x27;out.npz&#x27;,pred=m.predict(x),score=m.decision_function(x),classes=m.classes_)
+&#x27;&#x27;&#x27;
+        subprocess.run([sys.executable,&#x27;-c&#x27;,cmd],cwd=folder,check=True,timeout=120)
+        with np.load(folder/&#x27;out.npz&#x27;,allow_pickle=False) as out:
+            np.testing.assert_array_equal(out[&#x27;classes&#x27;],[0,1])
+            np.testing.assert_array_equal(out[&#x27;pred&#x27;],model19.predict(X19))
+            scores=model19.decision_function(X19)
+            check19(np.isfinite(scores).all(),&#x27;Điểm không hữu hạn&#x27;)
+            np.testing.assert_allclose(out[&#x27;score&#x27;],scores,rtol=0,atol=1e-10)
+            return float(np.max(np.abs(out[&#x27;score&#x27;]-scores)))
+delta19=verify19(binary19)
+for bad in [X19.iloc[:1,::-1],X19.iloc[:1,:18],X19.iloc[:1].assign(alpha_F4=2),
+            X19.iloc[:1].assign(alpha_F4=np.nan,alpha_F3=np.nan)]:
+    try: validate19(bad)
+    except ValueError: continue
+    raise RuntimeError(&#x27;Bộ kiểm tra đầu vào bỏ sót lỗi&#x27;)
+examples19=pd.DataFrame([np.zeros(19),np.ones(19),np.arange(19)%2,np.arange(19)%2],columns=cols19,dtype=float)
+examples19.loc[3,&#x27;alpha_F4&#x27;]=np.nan
+validate19(examples19)
+tests19=examples19.assign(expected_class=model19.predict(examples19),expected_score=model19.decision_function(examples19))
+print(&#x27;PASS • 65/65 dự đoán trùng khớp • sai lệch điểm lớn nhất&#x27;,delta19)
+print(&#x27;4 đầu vào sai bị chặn • 4 ca tổng hợp để kiểm tra triển khai. Đây là kiểm tra kỹ thuật.&#x27;)
+</pre></article><article><h2>57. Xuất EEG_Model_V1 và ZIP review, kiểm tra lại các tệp trên Drive</h2><button onclick="cp(this)">Sao chép Cell 57</button><pre># 57. Xuất EEG_Model_V1 và ZIP review, kiểm tra lại các tệp trên Drive
+schemaBytes19=(root19/&#x27;03_Features/EEG&#x27;/split19/cfg19[&#x27;parent&#x27;]/&#x27;eeg_feature_schema.json&#x27;).read_bytes()
+check19(sha19(schemaBytes19)==cfg19[&#x27;source&#x27;][&#x27;eeg_feature_schema.json&#x27;],&#x27;Sai schema GD17&#x27;)
+dsp19=json.loads(schemaBytes19)[&#x27;config&#x27;]
+check19(dsp19[&#x27;channels&#x27;]==channels19 and dsp19[&#x27;fs&#x27;]==500 and dsp19[&#x27;gd13&#x27;][&#x27;eeg_hz&#x27;]==[.5,45]
+        and dsp19[&#x27;welch&#x27;]==cfg19[&#x27;welch&#x27;],&#x27;Lệch cấu hình DSP&#x27;)
+pre19=dict(source_GD17=dsp19,unit=&#x27;uV&#x27;,filter=&#x27;Butterworth SOS forward-backward per continuous segment&#x27;,
+    annotations=&#x27;boundary or bad prefix: split on start/end, exclude +/- 500 samples. Exclude segments &lt; 1000 samples.&#x27;,
+    epoch=&#x27;5000 samples, stride 2500. Reject annotation, filtered channel ptp outside [1,200] uV or raw jump &gt;50 uV.&#x27;,
+    psd=&#x27;Welch per accepted epoch, bins 2:181, arithmetic mean per channel before FOOOF&#x27;,
+    alpha=&#x27;Finite peak center in [8,13] Hz after successful fit. 1 present, 0 absent, NaN failed.&#x27;,
+    quality=&#x27;No epoch or missing channel: stop. Review if usable &lt;10, retention &lt;0.5, failed fit or no alpha anywhere.&#x27;)
+schema19=dict(columns=cols19,channels=channels19,dtype=&#x27;float64&#x27;,domain=[0,1],max_nan_per_row=1,
+    classes={&#x27;0&#x27;:&#x27;Control&#x27;,&#x27;1&#x27;:&#x27;Alzheimer&#x27;},score=&#x27;decision_function, positive toward class 1, not probability&#x27;,
+    input=&#x27;Ordered pandas DataFrame, one row per person. Validate before calling pipeline.&#x27;,active=active19)
+validation19=dict(source=prev19,summary=summary19,original=csv19(pack19[&#x27;metrics.csv&#x27;]).query(&#x27;rep==0&#x27;).to_dict(&#x27;records&#x27;),
+    intervals=csv19(pack19[&#x27;intervals.csv&#x27;]).to_dict(&#x27;records&#x27;),sensitivity_fixed_C=sens19,
+    note=&#x27;GD18.5 A tunes C by fold. Joint selects pipeline by fold. Same 65 people, no independent test.&#x27;)
+meta19=dict(stage=&#x27;GD19&#x27;,status=&#x27;REVIEW&#x27;,name=&#x27;EEG_Model_V1&#x27;,split=split19,parent=prev19,parent_sha256=parent19,
+    input_sha256=protocol19[&#x27;sha&#x27;][&#x27;alpha_flags19.csv&#x27;],model_sha256=digest19,python=platform.python_version(),
+    packages=env19,n=65,groups={&#x27;A&#x27;:36,&#x27;C&#x27;:29},classifier=svc19.get_params(),support=svc19.n_support_.tolist(),
+    reload_max_abs_error=delta19,reload_matches=65,threshold=0)
+card19=&#x27;&#x27;&#x27;# EEG Model V1
+Mục đích học tập, phân biệt hai nhóm Alzheimer và đối chứng trong bộ EEG nghỉ nhắm mắt.
+Loại FTD khỏi phạm vi. Chưa kiểm định độc lập. Không dùng để chẩn đoán.
+Mô hình cuối học trên cả 65 người. Chỉ số CV trong validation_metrics.json thuộc GD18.5.
+Kết quả nhạy với F4. Nhiều người có cùng 19 cờ. Không suy diễn xác suất từ điểm SVM.
+Đầu vào là 19 cờ Alpha theo feature_schema.json. Pipeline bắt đầu từ bước bù thiếu.
+Trích xuất EEG thô và kiểm tra chất lượng phải thực hiện bên ngoài pipeline theo preprocessing_config.json.
+requirements.txt dành cho suy luận từ đặc trưng. Chỉ nạp joblib từ nguồn tin cậy đã kiểm tra.
+Các ca CSV là dữ liệu tổng hợp dùng kiểm tra tái lập, không dùng đánh giá hiệu suất.
+&#x27;&#x27;&#x27;
+payload19={&#x27;eeg_model.joblib&#x27;:binary19,&#x27;model_card.md&#x27;:card19.encode(),
+    &#x27;requirements.txt&#x27;:&#x27;&#x27;.join(f&#x27;{p}=={v}\n&#x27; for p,v in env19.items()).encode(),
+    &#x27;test_cases/synthetic.csv&#x27;:tests19.to_csv(index=False).encode()}
+for key,obj in [(&#x27;feature_schema&#x27;,schema19),(&#x27;preprocessing_config&#x27;,pre19),(&#x27;validation_metrics&#x27;,validation19),(&#x27;model_metadata&#x27;,meta19)]:
+    payload19[key+&#x27;.json&#x27;]=enc19(obj)
+hashesOut19={n:sha19(b) for n,b in payload19.items()}
+payload19[&#x27;SHA256.json&#x27;]=enc19(hashesOut19)
+run19=sha19(payload19[&#x27;SHA256.json&#x27;])[:12]
+out19=res19/&#x27;GD19&#x27;/split19/prev19/run19
+dest19=root19/&#x27;04_Models/EEG&#x27;/split19/prev19/run19/&#x27;EEG_Model_V1&#x27;
+def save19(path,b):
+    path.parent.mkdir(parents=True,exist_ok=True)
+    if not path.exists() or path.read_bytes()!=b:
+        tmp=path.with_suffix(path.suffix+&#x27;.tmp&#x27;)
+        tmp.write_bytes(b)
+        tmp.replace(path)
+    check19(path.read_bytes()==b,&#x27;Ghi lỗi &#x27;+str(path))
+for n,b in payload19.items(): save19(dest19/n,b)
+verify19((dest19/&#x27;eeg_model.joblib&#x27;).read_bytes())
+loaded19=joblib.load(dest19/&#x27;eeg_model.joblib&#x27;)
+cases19=csv19((dest19/&#x27;test_cases/synthetic.csv&#x27;).read_bytes())
+testX19=validate19(cases19[cols19])
+np.testing.assert_array_equal(loaded19.predict(testX19),cases19.expected_class)
+np.testing.assert_allclose(loaded19.decision_function(testX19),cases19.expected_score,atol=1e-10,rtol=0)
+zip19=out19/&#x27;GD19_Review.zip&#x27;
+blob19=io.BytesIO()
+with zipfile.ZipFile(blob19,&#x27;w&#x27;,zipfile.ZIP_DEFLATED) as z:
+    for n,b in payload19.items(): z.writestr(&#x27;EEG_Model_V1/&#x27;+n,b)
+save19(zip19,blob19.getvalue())
+with zipfile.ZipFile(zip19) as z:
+    check19(z.testzip() is None and all(z.read(&#x27;EEG_Model_V1/&#x27;+n)==b for n,b in payload19.items()),&#x27;Sai ZIP&#x27;)
+print(&#x27;GD19 • REVIEW • PASS • 65 người • 4 ca tổng hợp&#x27;,dest19,zip19,&#x27;SHA256 model &#x27;+digest19,
+      &#x27;Dừng để review. Chưa tích hợp website.&#x27;,sep=&#x27;\n&#x27;)</pre></article>

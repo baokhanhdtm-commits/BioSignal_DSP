@@ -1,0 +1,273 @@
+<!doctype html><meta charset="utf-8"><title>GD18.5 · EEG</title><style>body{max-width:1040px;margin:40px auto;padding:0 18px;background:#eff5fa;color:#152841;font:17px/1.55 Segoe UI,Arial}article{background:white;padding:18px;margin:18px 0;border-radius:14px}button{background:#007a70;color:white;border:none;padding:12px 18px;border-radius:8px;cursor:pointer;font-weight:bold}pre{overflow:auto;background:#102239;color:#d9f4fa;padding:16px;font:14px/1.55 Consolas,monospace}h2{font-size:19px}small{color:#08776d}</style><small>BIOSIGNAL DSP / GD18.5</small><h1>EEG · Lựa chọn và kiểm định mô hình</h1>Chép lần lượt Cell 50–53 vào cuối notebook hiện tại. Dùng CPU và tài khoản Drive đã chạy GD18. Nếu phiên bị ngắt, chạy lại từ Cell 50 để sử dụng các fold đã lưu cùng cấu hình. <b>Dừng khi có GD18_5_Review.zip.</b><script>async function cp(b){let e=b.nextElementSibling;try{await navigator.clipboard.writeText(e.textContent);b.innerText='Đã sao chép'}catch{window.getSelection().selectAllChildren(e);b.innerText='Nhấn Ctrl+C'}}</script><article><h2>50. Xác minh GD18, ghép Combined33 và khóa kế hoạch</h2><button onclick="cp(this)">Sao chép Cell 50</button><pre># 50. Xác minh GD18, ghép Combined33 và khóa kế hoạch
+from pathlib import Path
+import json, hashlib, io, zipfile, platform
+import numpy as np, pandas as pd, sklearn, scipy, matplotlib.pyplot as plt
+from sklearn.pipeline import make_pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import StandardScaler
+from sklearn.feature_selection import VarianceThreshold
+from sklearn.linear_model import LogisticRegression
+from sklearn.svm import SVC
+from sklearn.model_selection import StratifiedKFold
+from sklearn.metrics import roc_auc_score, ConfusionMatrixDisplay
+from threadpoolctl import threadpool_limits
+
+root85 = Path(&#x27;/content/drive/MyDrive/BioSignal_DSP&#x27;)
+if not root85.is_dir():
+    from google.colab import drive
+    drive.mount(&#x27;/content/drive&#x27;)
+sp85, v85, prev85 = &#x27;7592f7489416&#x27;,&#x27;9a4b34d20ed1&#x27;,&#x27;69ca439b9d9e&#x27;
+src85 = root85/&#x27;03_Features/EEG_GD17_5&#x27;/sp85/v85
+old85 = root85/&#x27;05_Results/GD18&#x27;/sp85/prev85
+def check85(ok,msg):
+    if not ok: raise ValueError(msg)
+def sha85(b):
+    return hashlib.sha256(b).hexdigest()
+def put85(path,b):
+    tmp=path.with_suffix(path.suffix+&#x27;.tmp&#x27;)
+    tmp.write_bytes(b)
+    tmp.replace(path)
+def json85(path,obj):
+    put85(path,json.dumps(obj,ensure_ascii=False,indent=2,allow_nan=False).encode())
+def read85(path):
+    return json.loads(path.read_bytes())
+
+with zipfile.ZipFile(io.BytesIO((old85/&#x27;GD18_Review.zip&#x27;).read_bytes())) as z:
+    hashes85=json.loads(z.read(&#x27;SHA256.json&#x27;))
+    check85(z.testzip() is None and all(sha85(z.read(n))==h for n,h in hashes85.items()),&#x27;Sai ZIP GD18&#x27;)
+    hist85=json.loads(z.read(&#x27;summary.json&#x27;))
+    protocol85=json.loads(z.read(&#x27;protocol.json&#x27;))
+    oofOld85=pd.read_csv(io.BytesIO(z.read(&#x27;oof_predictions.csv&#x27;)))
+check85(hist85[&#x27;tag&#x27;]==prev85 and hist85[&#x27;split&#x27;]==sp85 and hist85[&#x27;participants&#x27;]==65
+        and protocol85[&#x27;parent&#x27;][1]==v85 and sha85(json.dumps(protocol85,sort_keys=True).encode())[:12]==prev85,&#x27;Lệch GD18&#x27;)
+expected85=protocol85[&#x27;hashes&#x27;][1]
+def source85(folder,name):
+    b=(folder/name).read_bytes()
+    check85(sha85(b)==expected85[name],&#x27;Sai hash &#x27;+name)
+    return b
+def load85(name,folder=src85):
+    return pd.read_csv(io.BytesIO(source85(folder,name+&#x27;.csv&#x27;)),index_col=&#x27;participant_id&#x27;,float_precision=&#x27;round_trip&#x27;)
+ix85=load85(&#x27;eeg_index&#x27;)
+ids85=ix85.index
+check85(ids85.is_unique and len(ix85)==65 and ix85.Group.value_counts().to_dict()=={&#x27;A&#x27;:36,&#x27;C&#x27;:29},&#x27;Sai người hoặc nhãn&#x27;)
+y85=ix85.Group.eq(&#x27;A&#x27;).to_numpy(dtype=int)
+k85=ix85.outer_fold.to_numpy()
+h85={k:ix85[f&#x27;inner_for_outer_{k}&#x27;].to_numpy() for k in range(1,6)}
+for k,h in h85.items():
+    check85(sum(k85==k)==13 and np.array_equal(h==0,k85==k) and set(h)==set(range(5)),&#x27;Sai fold GD12&#x27;)
+oldMain85=oofOld85.query(&quot;feature_set==&#x27;compact20&#x27; and policy==&#x27;inner_choice&#x27;&quot;).set_index(&#x27;participant_id&#x27;).loc[ids85]
+check85(np.array_equal(oldMain85.y,y85) and np.array_equal(oldMain85.fold,k85),&#x27;Lệch OOF GD18&#x27;)
+qc85=load85(&#x27;person_quality&#x27;,root85/&#x27;05_Results/GD17_5&#x27;/sp85/v85)
+alpha85,filter85=load85(&#x27;alpha_flags19&#x27;),load85(&#x27;filter14&#x27;)
+cols85=json.loads(source85(src85,&#x27;feature_schema.json&#x27;))[&#x27;columns&#x27;]
+for x,n in [(alpha85,&#x27;alpha_flags19&#x27;),(filter85,&#x27;filter14&#x27;)]:
+    check85(x.index.equals(ids85) and list(x)==cols85[n] and not np.isinf(x.values).any(),n)
+check85(qc85.index.equals(ids85) and alpha85.isna().sum().sum()==1 and alpha85.fillna(0).isin([0,1]).all().all()
+        and filter85.notna().all().all(),&#x27;Kiểm tra QC và NaN&#x27;)
+combined85=pd.concat([alpha85,filter85],axis=1,verify_integrity=True)
+check85(combined85.shape==(65,33) and not set(combined85).intersection(ix85.columns),&#x27;Sai Combined33&#x27;)
+grid85={&#x27;A&#x27;:[&#x27;AlphaFlags19&#x27;,&#x27;RBF&#x27;,[1.,10.]],&#x27;B&#x27;:[&#x27;Filter14&#x27;,&#x27;Linear&#x27;,[.1,1.]],
+        &#x27;C&#x27;:[&#x27;Combined33&#x27;,&#x27;RBF&#x27;,[1.,10.]],&#x27;D&#x27;:[&#x27;Combined33&#x27;,&#x27;LR&#x27;,[.1,1.]]}
+data85={&#x27;A&#x27;:alpha85.values,&#x27;B&#x27;:filter85.values,&#x27;C&#x27;:combined85.values,&#x27;D&#x27;:combined85.values}
+seeds85=list(range(1801,1811))
+plan85=dict(revision=&#x27;gd18.5.1&#x27;,parent=prev85,split=sp85,sha=expected85,grid=grid85,columns=list(combined85),
+    primary=&#x27;original outer 5 x inner 4. Max mean inner BA then mean macro F1 then grid order&#x27;,
+    sensitivity=seeds85,positive=&#x27;A&#x27;,transforms=&#x27;training median, remove constants, StandardScaler&#x27;,
+    classifier=&#x27;balanced, gamma scale, LR max_iter=4000, random_state=42, default predict&#x27;,
+    permutation=&#x27;30 within-fold shuffles per electrode for A, outer validation only&#x27;,
+    versions=[platform.python_version(),np.__version__,pd.__version__,scipy.__version__,sklearn.__version__])
+tag85=sha85(json.dumps(plan85,sort_keys=True).encode())[:12]
+out85=root85/&#x27;05_Results/GD18_5&#x27;/sp85/tag85
+cache85=out85/&#x27;checkpoints&#x27;
+cache85.mkdir(parents=True,exist_ok=True)
+def csv85(name,df):
+    put85(out85/(name+&#x27;.csv&#x27;),df.to_csv(index=False).encode(&#x27;utf-8-sig&#x27;))
+json85(out85/&#x27;protocol.json&#x27;,plan85)
+csv85(&#x27;combined33&#x27;,combined85.reset_index())
+csv85(&#x27;index&#x27;,ix85.reset_index())
+print(&#x27;GD18.5&#x27;,tag85,&#x27;• Combined33&#x27;,combined85.shape,&#x27;• 1 ô thiếu, bù trong từng fold&#x27;)
+print(pd.crosstab(k85,ix85.Group,margins=True).to_string())
+print(&#x27;A: AlphaFlags19 RBF | B: Filter14 Linear | C: Combined33 RBF | D: Combined33 LR&#x27;)
+</pre></article><article><h2>51. Chọn đồng thời bộ biến, thuật toán và C bằng 4 fold trong</h2><button onclick="cp(this)">Sao chép Cell 51</button><pre># 51. Chọn đồng thời bộ biến, thuật toán và C bằng 4 fold trong
+def fit85(code,c,train):
+    kind=grid85[code][1]
+    clf=(LogisticRegression(C=c,class_weight=&#x27;balanced&#x27;,max_iter=4000,random_state=42) if kind==&#x27;LR&#x27;
+         else SVC(C=c,kernel=kind.lower(),gamma=&#x27;scale&#x27;,class_weight=&#x27;balanced&#x27;,random_state=42))
+    return make_pipeline(SimpleImputer(strategy=&#x27;median&#x27;,keep_empty_features=True),VarianceThreshold(),
+                         StandardScaler(),clf).fit(data85[code][train],y85[train])
+def metric85(y,p):
+    tn,fp,fn,tp=np.bincount(2*np.asarray(y,int)+np.asarray(p,int),minlength=4).tolist()
+    rec=tp/(tp+fn)
+    spec=tn/(tn+fp)
+    f1=2*tp/(2*tp+fp+fn)
+    return dict(BA=(rec+spec)/2,Recall_A=rec,Specificity=spec,Precision_A=tp/max(tp+fp,1),
+                F1_A=f1,Macro_F1=(f1+2*tn/(2*tn+fp+fn))/2,Accuracy=(tn+tp)/len(y),TN=tn,FP=fp,FN=fn,TP=tp)
+def rank85(row):
+    return (row[&#x27;inner_BA&#x27;],row[&#x27;inner_Macro_F1&#x27;])
+def search85(train,h):
+    check85(np.array_equal(h&gt;0,train),&#x27;Sai ranh giới fold&#x27;)
+    logs=[]
+    for code,(_,_,values) in grid85.items():
+        for c in values:
+            stats=[]
+            for j in np.unique(h[train]):
+                fit=train&amp;(h!=j)
+                val=train&amp;(h==j)
+                check85(len(set(y85[val]))==len(set(y85[fit]))==2,&#x27;Fold thiếu nhóm&#x27;)
+                pred=fit85(code,c,fit).predict(data85[code][val])
+                stats.append(metric85(y85[val],pred))
+            logs.append(dict(code=code,C=c,inner_BA=float(np.mean([m[&#x27;BA&#x27;] for m in stats])),
+                             inner_Macro_F1=float(np.mean([m[&#x27;Macro_F1&#x27;] for m in stats]))))
+    return logs
+def one85(rep,k,outer,h):
+    test=outer==k
+    train=~test
+    path=cache85/f&#x27;r{rep}_f{k}.json&#x27;
+    signature=sha85(json.dumps([tag85,outer.tolist(),h.tolist()]).encode())
+    if path.exists():
+        saved=read85(path)
+        check85(saved[&#x27;signature&#x27;]==signature and saved[&#x27;test&#x27;]==ids85[test].tolist(),&#x27;Checkpoint lệch&#x27;)
+        return saved
+    logs=search85(train,h)
+    winner=max(logs,key=rank85)
+    choices=[max([t for t in logs if t[&#x27;code&#x27;]==code],key=rank85) for code in grid85]
+    predictions,perms=[],[]
+    for choice in choices:
+        code=choice[&#x27;code&#x27;]
+        model=fit85(code,choice[&#x27;C&#x27;],train)
+        x=data85[code][test]
+        pred=model.predict(x)
+        score=model.decision_function(x)
+        for pid,y,p,v in zip(ids85[test],y85[test],pred,score):
+            predictions.append(dict(rep=rep,fold=k,participant_id=pid,code=code,C=choice[&#x27;C&#x27;],
+                selected=code==winner[&#x27;code&#x27;],y=int(y),pred=int(p),score=float(v)))
+        if code==&#x27;A&#x27;:
+            rng=np.random.default_rng(51000+rep*100+k)
+            baseline=metric85(y85[test],pred)[&#x27;BA&#x27;]
+            for j,name in enumerate(alpha85):
+                copies=np.tile(x,(30,1))
+                copies[:,j]=np.concatenate([rng.permutation(x[:,j]) for _ in range(30)])
+                pp=model.predict(copies).reshape(30,-1)
+                loss=baseline-np.mean([metric85(y85[test],p)[&#x27;BA&#x27;] for p in pp])
+                perms.append(dict(rep=rep,fold=k,electrode=name,delta_BA=float(loss)))
+    result=dict(signature=signature,test=ids85[test].tolist(),winner=winner,logs=logs,pred=predictions,perms=perms)
+    json85(path,result)
+    return result
+def run85(rep,outer,inner):
+    with threadpool_limits(limits=1):
+        return [one85(rep,k,outer,inner[k]) for k in range(1,6)]
+def evaluate85(jobs):
+    d=pd.DataFrame([p for j in jobs for p in j[&#x27;pred&#x27;]])
+    sel=d[d.selected].copy()
+    sel[&#x27;policy&#x27;]=&#x27;joint&#x27;
+    d[&#x27;policy&#x27;]=d.code
+    d=pd.concat([sel,d],ignore_index=True)
+    tables=[]
+    for policy,g in d.groupby(&#x27;policy&#x27;,sort=False):
+        check85(g.participant_id.is_unique and np.array_equal(g.set_index(&#x27;participant_id&#x27;).loc[ids85,&#x27;y&#x27;],y85),&#x27;Thiếu OOF&#x27;)
+        auc=np.mean([roc_auc_score(v.y,v.score) for _,v in g.groupby(&#x27;fold&#x27;)])
+        tables.append(dict(rep=int(g.rep.iloc[0]),policy=policy,**metric85(g.y,g.pred),AUC_mean=float(auc)))
+    return d,pd.DataFrame(tables)
+jobs85={0:run85(0,k85,h85)}
+main85,metrics85=evaluate85(jobs85[0])
+joint85=main85[main85.policy==&#x27;joint&#x27;].set_index(&#x27;participant_id&#x27;).loc[ids85]
+print(&#x27;Chính = joint. A–D là đối chiếu riêng. AUC trung bình theo fold.&#x27;)
+print(metrics85.drop(columns=&#x27;rep&#x27;).round(4).to_string(index=False))
+print(pd.DataFrame([j[&#x27;winner&#x27;] for j in jobs85[0]],index=range(1,6)).round(4).to_string())
+</pre></article><article><h2>52. Lặp 10 lần theo người, phân tích lỗi và hoán vị điện cực</h2><button onclick="cp(this)">Sao chép Cell 52</button><pre># 52. Lặp 10 lần theo người, phân tích lỗi và hoán vị điện cực
+def resplit85(seed):
+    outer=np.zeros(len(y85),int)
+    inner={}
+    for k,(tr,te) in enumerate(StratifiedKFold(5,shuffle=True,random_state=seed).split(y85,y85),1):
+        outer[te]=k
+        h=np.zeros(len(y85),int)
+        for j,(_,iv) in enumerate(StratifiedKFold(4,shuffle=True,random_state=seed*10+k).split(tr,y85[tr]),1):
+            h[tr[iv]]=j
+        inner[k]=h
+    return outer,inner
+for rep,seed in enumerate(seeds85,1):
+    jobs85[rep]=run85(rep,*resplit85(seed))
+    print(rep,&#x27;/ 10 • seed&#x27;,seed,flush=True)
+pred85,stats85=[pd.concat(t,ignore_index=True) for t in zip(*(evaluate85(jobs85[i]) for i in range(11)))]
+check85(len(pred85)==65*5*11 and not pred85.duplicated([&#x27;rep&#x27;,&#x27;policy&#x27;,&#x27;participant_id&#x27;]).any(),&#x27;Sai OOF&#x27;)
+sel85=pd.DataFrame([dict(rep=r,fold=k,**j[&#x27;winner&#x27;]) for r,js in jobs85.items() for k,j in enumerate(js,1)])
+logs85=pd.DataFrame([dict(rep=r,fold=k,**l) for r,js in jobs85.items() for k,j in enumerate(js,1) for l in j[&#x27;logs&#x27;]])
+repeat85=stats85.query(&#x27;rep&gt;0&#x27;).groupby(&#x27;policy&#x27;).BA.agg([&#x27;mean&#x27;,&#x27;std&#x27;,&#x27;min&#x27;,&#x27;max&#x27;]).reset_index()
+errs85=pred85.query(&quot;rep&gt;0 and policy==&#x27;joint&#x27;&quot;).copy()
+errs85[&#x27;wrong&#x27;]=errs85.y!=errs85.pred
+audit85=joint85[[&#x27;fold&#x27;,&#x27;code&#x27;,&#x27;y&#x27;,&#x27;pred&#x27;]].join(qc85[[&#x27;usable&#x27;,&#x27;retained&#x27;,&#x27;alpha_coverage&#x27;,&#x27;unique_seconds&#x27;,&#x27;review&#x27;]])
+audit85[&#x27;errors_10&#x27;]=errs85.groupby(&#x27;participant_id&#x27;).wrong.sum()
+audit85[&#x27;primary_result&#x27;]=np.array([&#x27;TN&#x27;,&#x27;FP&#x27;,&#x27;FN&#x27;,&#x27;TP&#x27;])[2*audit85.y+audit85.pred]
+perm85=pd.DataFrame([p for js in jobs85.values() for j in js for p in j[&#x27;perms&#x27;]])
+importance85=(perm85.query(&#x27;rep&gt;0&#x27;).groupby([&#x27;electrode&#x27;,&#x27;rep&#x27;]).delta_BA.mean()
+              .groupby(level=0).agg([&#x27;mean&#x27;,&#x27;std&#x27;]).sort_values(&#x27;mean&#x27;,ascending=False).reset_index())
+for name,frame in [(&#x27;oof&#x27;,pred85),(&#x27;metrics&#x27;,stats85),(&#x27;selections&#x27;,sel85),(&#x27;inner_search&#x27;,logs85),
+                   (&#x27;repeated&#x27;,repeat85),(&#x27;errors&#x27;,audit85.reset_index()),(&#x27;permutations&#x27;,perm85),(&#x27;importance_A&#x27;,importance85)]:
+    csv85(name,frame)
+print(&#x27;BA trên 10 cách chia lại cùng 65 người&#x27;)
+print(repeat85.round(4).to_string(index=False))
+print(&#x27;Số lần được chọn trong 50 fold ngoài lặp lại&#x27;)
+print(sel85[sel85.rep&gt;0].groupby([&#x27;code&#x27;,&#x27;C&#x27;]).size().to_string())
+print(&#x27;Các trường hợp sai nhiều nhất&#x27;)
+print(audit85.nlargest(5,&#x27;errors_10&#x27;)[[&#x27;primary_result&#x27;,&#x27;errors_10&#x27;,&#x27;usable&#x27;,&#x27;alpha_coverage&#x27;]].to_string())
+print(&#x27;Mức giảm BA khi đảo cờ alpha trong mô hình A, chỉ để mô tả&#x27;)
+print(importance85.head().round(4).to_string(index=False))
+fig85,ax85=plt.subplots(1,2,figsize=(10,3.4),layout=&#x27;constrained&#x27;)
+ConfusionMatrixDisplay.from_predictions(y85,joint85.pred,display_labels=[&#x27;C&#x27;,&#x27;A&#x27;],ax=ax85[0],cmap=&#x27;Blues&#x27;,colorbar=False)
+ax85[0].set_title(&#x27;Joint • 65 dự đoán ngoài fold&#x27;)
+stats85[stats85.rep&gt;0].pivot(index=&#x27;rep&#x27;,columns=&#x27;policy&#x27;,values=&#x27;BA&#x27;).plot(ax=ax85[1],marker=&#x27;.&#x27;,ylabel=&#x27;Balanced Accuracy&#x27;,xlabel=&#x27;Lần chia lại&#x27;)
+ax85[1].legend(ncol=3,fontsize=8)
+fig85.savefig(out85/&#x27;validation.png&#x27;,dpi=130)
+plt.show()
+plt.close(fig85)
+</pre></article><article><h2>53. Khoảng bất định, đề xuất cấu hình và đóng gói để review</h2><button onclick="cp(this)">Sao chép Cell 53</button><pre># 53. Khoảng bất định, đề xuất cấu hình và đóng gói để review
+def bootstrap85():
+    rng=np.random.default_rng(18500)
+    ia,ic=[rng.choice(g,(10000,len(g))) for g in (np.where(y85==1)[0],np.where(y85==0)[0])]
+    draws={}
+    for key,g in main85.groupby(&#x27;policy&#x27;):
+        p=g.set_index(&#x27;participant_id&#x27;).loc[ids85,&#x27;pred&#x27;].to_numpy()
+        ra=p[ia].mean(axis=1)
+        sp=1-p[ic].mean(axis=1)
+        draws[key]=np.column_stack([(ra+sp)/2,ra,sp,(36*ra+29*sp)/65])
+    draws[&#x27;joint-A&#x27;]=draws[&#x27;joint&#x27;]-draws[&#x27;A&#x27;]
+    vals=metrics85.set_index(&#x27;policy&#x27;)
+    rows=[]
+    for key,d in draws.items():
+        for i,m in enumerate([&#x27;BA&#x27;,&#x27;Recall_A&#x27;,&#x27;Specificity&#x27;,&#x27;Accuracy&#x27;]):
+            lo,hi=np.quantile(d[:,i],[.025,.975])
+            value=vals.loc[key,m] if key!=&#x27;joint-A&#x27; else vals.loc[&#x27;joint&#x27;,m]-vals.loc[&#x27;A&#x27;,m]
+            rows.append(dict(policy=key,metric=m,estimate=value,low95=lo,high95=hi))
+    return pd.DataFrame(rows)
+ci85=bootstrap85()
+csv85(&#x27;intervals&#x27;,ci85)
+with threadpool_limits(limits=1):
+    shortlist85=search85(np.ones(len(y85),dtype=bool),k85)
+candidate85=max(shortlist85,key=rank85)
+csv85(&#x27;selection_all65&#x27;,pd.DataFrame(shortlist85))
+summary85=dict(status=&#x27;REVIEW&#x27;,tag=tag85,parent=prev85,split=sp85,participants=65,
+    primary=metrics85[metrics85.policy==&#x27;joint&#x27;].to_dict(&#x27;records&#x27;)[0],
+    repeats=repeat85.to_dict(&#x27;records&#x27;),candidate=candidate85,configuration=grid85[candidate85[&#x27;code&#x27;]][:2],
+    limitations=[&#x27;Exploratory shortlist informed by GD18 on these same participants. No independent cohort.&#x27;,
+    &#x27;Intervals use 10000 stratified resamples of fixed primary OOF pairs, seed 18500. No refitting.&#x27;,
+    &#x27;Repeated splits reuse participants. Scores are decision margins. Selection CV is not test performance.&#x27;,
+    &#x27;No final model fitted or exported.&#x27;])
+json85(out85/&#x27;summary.json&#x27;,summary85)
+files85=[&#x27;protocol.json&#x27;,&#x27;summary.json&#x27;,&#x27;validation.png&#x27;]+[n+&#x27;.csv&#x27; for n in
+    &#x27;combined33 index oof metrics selections inner_search repeated errors permutations importance_A intervals selection_all65&#x27;.split()]
+payload85={n:(out85/n).read_bytes() for n in files85}
+hash85={n:sha85(b) for n,b in payload85.items()}
+buf85=io.BytesIO()
+with zipfile.ZipFile(buf85,&#x27;w&#x27;,zipfile.ZIP_DEFLATED) as z:
+    for n,b in payload85.items(): z.writestr(n,b)
+    z.writestr(&#x27;SHA256.json&#x27;,json.dumps(hash85,indent=2))
+dest85=out85/&#x27;GD18_5_Review.zip&#x27;
+put85(dest85,buf85.getvalue())
+with zipfile.ZipFile(dest85) as z:
+    check85(z.testzip() is None and json.loads(z.read(&#x27;SHA256.json&#x27;))==hash85 and
+            all(sha85(z.read(n))==v for n,v in hash85.items()),&#x27;ZIP lỗi&#x27;)
+print(ci85[ci85.policy.isin([&#x27;joint&#x27;,&#x27;joint-A&#x27;])].round(4).to_string(index=False))
+print(&#x27;Khoảng 95% chỉ phản ánh lấy mẫu lại các dự đoán cố định trên 65 người.&#x27;)
+print(&#x27;Đề xuất qua CV 5 fold trên 65 người&#x27;,candidate85[&#x27;code&#x27;],*summary85[&#x27;configuration&#x27;],&#x27;C =&#x27;,candidate85[&#x27;C&#x27;])
+print(&#x27;Danh sách ứng viên dựa trên GD18 cùng dữ liệu. Chưa kiểm định độc lập.&#x27;)
+print(&#x27;GD18.5 • REVIEW • Chưa huấn luyện mô hình cuối. Dừng tại đây.&#x27;,dest85,sep=&#x27;\n&#x27;)</pre></article>

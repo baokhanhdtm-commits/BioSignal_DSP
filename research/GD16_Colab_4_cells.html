@@ -1,0 +1,199 @@
+<!doctype html><meta charset="utf-8"><title>GD16 · ECG V1</title><style>body{max-width:1040px;margin:40px auto;padding:0 18px;background:#eff5fa;color:#152841;font:17px/1.55 Segoe UI,Arial}article{background:white;padding:18px;margin:18px 0;border-radius:14px}button{background:#007a70;color:white;border:none;padding:12px 18px;border-radius:8px;cursor:pointer;font-weight:bold}pre{overflow:auto;background:#102239;color:#d9f4fa;padding:16px;font:14px/1.55 Consolas,monospace}h2{font-size:19px}small{color:#08776d}</style><small>BIOSIGNAL DSP / GD16</small><h1>Huấn luyện và đánh giá ECG</h1>Chép lần lượt Cell 34–37 vào cuối notebook hiện tại. Cell 36 mở tập test N/A lần đầu với ngưỡng cố định 0,39. Chạy một phiên Colab duy nhất. Cell 37 xuất hai ZIP riêng. Gửi GD16_Report.zip để review.<script>async function cp(b){let e=b.nextElementSibling;try{await navigator.clipboard.writeText(e.textContent);b.innerText='Đã sao chép'}catch{window.getSelection().selectAllChildren(e);b.innerText='Nhấn Ctrl+C'}}</script><article><h2>34. Khóa dữ liệu V1, quy tắc dự đoán và cấu hình Random Forest</h2><button onclick="cp(this)">Sao chép Cell 34</button><pre># 34. Khóa dữ liệu V1, quy tắc dự đoán và cấu hình Random Forest
+from pathlib import Path
+import numpy as np, pandas as pd, matplotlib.pyplot as plt
+import json, hashlib, platform, joblib, sklearn, scipy, zipfile, io
+from IPython.display import display
+from sklearn.pipeline import make_pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import (confusion_matrix, ConfusionMatrixDisplay, roc_curve,
+    precision_recall_curve, roc_auc_score, average_precision_score, f1_score)
+
+root16 = Path(&#x27;/content/drive/MyDrive/BioSignal_DSP&#x27;)
+if not root16.is_dir():
+    from google.colab import drive
+    drive.mount(&#x27;/content/drive&#x27;)
+sp16,tag16 = &#x27;7592f7489416&#x27;,&#x27;bc0cf949da76&#x27;
+res16 = root16/&#x27;05_Results&#x27;
+src16 = root16/&#x27;03_Features/ECG&#x27;/sp16/tag16
+prev16 = res16/&#x27;GD15_5&#x27;/sp16/tag16/&#x27;20261222T093541113106Z&#x27;
+out16 = res16/&#x27;GD16&#x27;/sp16/tag16/&#x27;RF_039&#x27;
+def read16(path):
+    return json.loads(path.read_text(encoding=&#x27;utf8&#x27;))
+def sha16(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+def save16(path,data):
+    tmp = path.with_suffix(path.suffix+&#x27;.tmp&#x27;)
+    tmp.write_bytes(data)
+    tmp.replace(path)
+def json16(path,obj):
+    save16(path,json.dumps(obj,ensure_ascii=False,indent=2,allow_nan=False).encode())
+def csv16(path,df):
+    save16(path,df.to_csv(index=False).encode())
+s16 = read16(prev16/&#x27;summary.json&#x27;)
+assert (s16[&#x27;stage&#x27;],s16[&#x27;split&#x27;],s16[&#x27;tag&#x27;],s16[&#x27;candidate_threshold&#x27;],s16[&#x27;test_evaluated&#x27;])==(&#x27;GD15.5&#x27;,sp16,tag16,.39,False)
+g16 = res16/&#x27;GD15&#x27;/sp16/tag16/s16[&#x27;source_run&#x27;]
+m16 = read16(g16/&#x27;summary.json&#x27;)
+assert sha16(g16/&#x27;oof_predictions.csv&#x27;)==s16[&#x27;source_oof_sha256&#x27;]
+assert (m16[&#x27;tag&#x27;],m16[&#x27;split&#x27;],m16[&#x27;positive&#x27;])==(tag16,sp16,&#x27;A&#x27;)
+for name in [&#x27;ecg_features.csv&#x27;,&#x27;ecg_index.csv&#x27;,&#x27;ecg_feature_schema.json&#x27;]:
+    assert sha16(src16/name)==m16[&#x27;sha256_v1&#x27;][name], name
+schema16 = read16(src16/&#x27;ecg_feature_schema.json&#x27;)
+cols16 = schema16[&#x27;columns&#x27;]
+assert cols16==m16[&#x27;features&#x27;] and len(set(cols16))==len(cols16)==23
+qdir16 = res16/&#x27;GD13&#x27;/sp16/schema16[&#x27;source13&#x27;]
+dsp16 = read16(qdir16/&#x27;config.json&#x27;)
+assert hashlib.sha256(json.dumps(dsp16,sort_keys=True).encode()).hexdigest()[:10]==schema16[&#x27;source13&#x27;]
+assert dsp16[&#x27;sqi_warn&#x27;]==.8 and dsp16[&#x27;ecg_hz&#x27;]==[.5,40]
+assert sha16(qdir16/&#x27;ecg_quality.csv&#x27;)==schema16[&#x27;quality_sha256&#x27;]
+idx16 = pd.read_csv(src16/&#x27;ecg_index.csv&#x27;,index_col=&#x27;record_id&#x27;)
+assert idx16.index.is_unique and len(idx16)==8526
+na16 = idx16[idx16.label.isin([&#x27;N&#x27;,&#x27;A&#x27;])]
+tr16,te16 = [na16[na16.split==part].copy() for part in [&#x27;train&#x27;,&#x27;test&#x27;]]
+assert tr16.label.value_counts().to_dict()=={&#x27;N&#x27;:4059,&#x27;A&#x27;:606}
+assert te16.label.value_counts().to_dict()=={&#x27;N&#x27;:1015,&#x27;A&#x27;:152}
+assert tr16.index.intersection(te16.index).empty and te16.cv_fold.eq(0).all()
+assert tr16[[&#x27;label&#x27;,&#x27;cv_fold&#x27;]].equals(pd.read_csv(g16/&#x27;oof_predictions.csv&#x27;,index_col=&#x27;record_id&#x27;)[[&#x27;label&#x27;,&#x27;cv_fold&#x27;]])
+def features16(ids):
+    data = pd.read_csv(src16/&#x27;ecg_features.csv&#x27;,index_col=&#x27;record_id&#x27;,float_precision=&#x27;round_trip&#x27;).loc[ids]
+    assert list(data)==cols16 and data.index.equals(ids) and not np.isinf(data.to_numpy()).any()
+    return data
+Xtr16 = features16(tr16.index)
+ytr16 = tr16.label.eq(&#x27;A&#x27;).astype(int)
+params16 = dict(n_estimators=300,min_samples_leaf=2,class_weight=&#x27;balanced&#x27;,random_state=42,n_jobs=-1)
+env16 = dict(python=platform.python_version(),numpy=np.__version__,pandas=pd.__version__,
+             scipy=scipy.__version__,sklearn=sklearn.__version__,joblib=joblib.__version__)
+lock16 = dict(stage=&#x27;GD16&#x27;,split=sp16,tag=tag16,source=prev16.name,features=cols16,
+              negative=&#x27;N&#x27;,positive=&#x27;A&#x27;,threshold=.39,rule=&#x27;score_A &gt;= 0.39&#x27;,
+              estimator=&#x27;RandomForestClassifier&#x27;,params=params16,imputation=&#x27;median&#x27;,
+              training_size=len(tr16),test_size=len(te16),versions=env16,
+              sha256_v1=m16[&#x27;sha256_v1&#x27;],source_summary_sha256=sha16(prev16/&#x27;summary.json&#x27;))
+out16.mkdir(parents=True,exist_ok=True)
+lockfile16 = out16/&#x27;model_config.json&#x27;
+if lockfile16.exists():
+    assert read16(lockfile16)==lock16,&#x27;Cấu hình hoặc môi trường đã đổi. Dừng để bảo toàn lần đánh giá đầu.&#x27;
+else:
+    json16(lockfile16,lock16)
+print(&#x27;V1 • 23 đặc trưng • Train&#x27;,len(tr16),&#x27;• Test&#x27;,len(te16),&#x27;• RF ≥ 0,39 → A&#x27;)
+print(&#x27;sklearn GD15 / hiện tại&#x27;,m16[&#x27;sklearn&#x27;],sklearn.__version__)
+print(&#x27;Thư mục cố định&#x27;,out16)
+</pre></article><article><h2>35. Fit toàn bộ train N/A, khóa mô hình trước khi dự đoán test</h2><button onclick="cp(this)">Sao chép Cell 35</button><pre># 35. Fit toàn bộ train N/A, khóa mô hình trước khi dự đoán test
+assert read16(lockfile16)==lock16 and lock16[&#x27;threshold&#x27;]==.39
+model16 = make_pipeline(SimpleImputer(strategy=&#x27;median&#x27;),RandomForestClassifier(**params16))
+assert Xtr16.notna().any().all() and Xtr16.index.equals(ytr16.index)
+model16.fit(Xtr16,ytr16)
+assert list(model16.classes_)==[0,1] and list(model16.feature_names_in_)==cols16
+buf16 = io.BytesIO()
+joblib.dump(model16,buf16,compress=3)
+blob16 = buf16.getvalue()
+hash16 = hashlib.sha256(blob16).hexdigest()
+file16 = out16/&#x27;ecg_af_model.joblib&#x27;
+if file16.exists():
+    assert sha16(file16)==hash16,&#x27;Mô hình vừa fit khác lần trước. Dừng, không ghi đè.&#x27;
+else:
+    save16(file16,blob16)
+imp16 = pd.DataFrame({&#x27;feature&#x27;:cols16,&#x27;importance&#x27;:model16[-1].feature_importances_}).sort_values(&#x27;importance&#x27;,ascending=False)
+csv16(out16/&#x27;feature_importance.csv&#x27;,imp16)
+print(&#x27;Đã fit trên&#x27;,len(Xtr16),&#x27;bản ghi • số dòng được bù thiếu&#x27;,Xtr16.isna().any(axis=1).sum())
+print(&#x27;Top 10 theo độ giảm độ bất thuần của cây, chỉ phản ánh mô hình đã fit.&#x27;)
+display(imp16.head(10))
+print(&#x27;SHA-256&#x27;,hash16)
+</pre></article><article><h2>36. Đánh giá test N/A một lần và lưu điểm để tái sử dụng</h2><button onclick="cp(this)">Sao chép Cell 36</button><pre># 36. Đánh giá test N/A một lần và lưu điểm để tái sử dụng
+assert read16(lockfile16)==lock16 and lock16[&#x27;threshold&#x27;]==.39 and sha16(file16)==hash16
+assert sha16(src16/&#x27;ecg_features.csv&#x27;)==lock16[&#x27;sha256_v1&#x27;][&#x27;ecg_features.csv&#x27;]
+cache16 = out16/&#x27;test_scores.json&#x27;
+threshold16 = lock16[&#x27;threshold&#x27;]
+sqi16 = pd.read_csv(qdir16/&#x27;ecg_quality.csv&#x27;,index_col=&#x27;record_id&#x27;).loc[te16.index,&#x27;sqi&#x27;]
+assert sqi16.index.equals(te16.index) and sqi16.between(0,1).all()
+if cache16.exists():
+    saved16 = read16(cache16)
+    assert saved16[&#x27;model&#x27;]==hash16 and saved16[&#x27;ids&#x27;]==te16.index.tolist()
+    prob16 = np.array(saved16[&#x27;score_A&#x27;])
+    print(&#x27;Dùng lại điểm test đã lưu. Không dự đoán lại.&#x27;)
+else:
+    prob16 = model16.predict_proba(features16(te16.index))[:,1]
+    json16(cache16,dict(model=hash16,ids=te16.index.tolist(),score_A=prob16.tolist()))
+assert prob16.shape==(1167,) and np.all((prob16&gt;=0)&amp;(prob16&lt;=1))
+y16 = te16.label.eq(&#x27;A&#x27;).to_numpy()
+b16 = prob16&gt;=threshold16
+audit16 = te16[[&#x27;label&#x27;]].assign(score_A=prob16,prediction=np.where(b16,&#x27;A&#x27;,&#x27;N&#x27;),sqi=sqi16,
+    result=np.where(y16,np.where(b16,&#x27;TP&#x27;,&#x27;FN&#x27;),np.where(b16,&#x27;FP&#x27;,&#x27;TN&#x27;)))
+csv16(out16/&#x27;test_predictions.csv&#x27;,audit16.reset_index())
+def stats16(mask):
+    y,b,p = y16[mask],b16[mask],prob16[mask]
+    tn,fp,fn,tp = confusion_matrix(y,b,labels=[False,True]).ravel().tolist()
+    def div(a,n): return a/n if n else None
+    both = np.unique(y).size==2
+    return dict(n=len(y),TN=tn,FP=fp,FN=fn,TP=tp,Accuracy=div(tp+tn,len(y)),
+                Precision_AF=div(tp,tp+fp),Recall_AF=div(tp,tp+fn),Specificity=div(tn,tn+fp),
+                F1_AF=div(2*tp,2*tp+fp+fn),Macro_F1=float(f1_score(y,b,average=&#x27;macro&#x27;)) if both else None,
+                ROC_AUC=float(roc_auc_score(y,p)) if both else None,
+                AP=float(average_precision_score(y,p)) if both else None)
+low16 = sqi16.to_numpy()&lt;.8
+scores16 = {&#x27;All&#x27;:stats16(np.ones(len(y16),bool)),&#x27;SQI &lt; 0.8&#x27;:stats16(low16),&#x27;SQI &gt;= 0.8&#x27;:stats16(~low16)}
+json16(out16/&#x27;test_metrics.json&#x27;,dict(threshold=threshold16,model_sha256=hash16,metrics=scores16))
+display(pd.DataFrame(scores16).T.round(4))
+for mode in [&#x27;confusion_matrix&#x27;,&#x27;roc_curve&#x27;,&#x27;precision_recall_curve&#x27;]:
+    fig,ax = plt.subplots(figsize=(6,4))
+    if mode==&#x27;confusion_matrix&#x27;:
+        ConfusionMatrixDisplay.from_predictions(y16,b16,labels=[False,True],display_labels=[&#x27;N&#x27;,&#x27;AF&#x27;],
+            values_format=&#x27;d&#x27;,cmap=&#x27;Blues&#x27;,colorbar=False,ax=ax)
+        ax.set(xlabel=&#x27;Dự đoán&#x27;,ylabel=&#x27;Nhãn gốc&#x27;,title=&#x27;Test N/A • RF ≥ 0,39&#x27;)
+    elif mode==&#x27;roc_curve&#x27;:
+        fpr,tpr,_ = roc_curve(y16,prob16)
+        ax.plot(fpr,tpr)
+        ax.plot([0,1],[0,1],&#x27;--&#x27;,color=&#x27;gray&#x27;)
+        ax.set(xlabel=&#x27;Tỷ lệ dương giả&#x27;,ylabel=&#x27;Recall AF&#x27;,title=f&quot;ROC • AUC = {scores16[&#x27;All&#x27;][&#x27;ROC_AUC&#x27;]:.4f}&quot;)
+    else:
+        prec,rec,_ = precision_recall_curve(y16,prob16)
+        ax.step(rec,prec,where=&#x27;post&#x27;)
+        ax.axhline(y16.mean(),ls=&#x27;--&#x27;,color=&#x27;grey&#x27;)
+        ax.set(xlabel=&#x27;Recall AF&#x27;,ylabel=&#x27;Precision AF&#x27;,title=f&quot;Precision – Recall • AP = {scores16[&#x27;All&#x27;][&#x27;AP&#x27;]:.4f}&quot;)
+    fig.tight_layout()
+    fig.savefig(out16/(mode+&#x27;.png&#x27;),dpi=160)
+    plt.show()
+    plt.close(fig)
+print(&#x27;SQI chỉ dùng phân tầng báo cáo. Tất cả 1.167 bản N/A đều được tính.&#x27;)
+</pre></article><article><h2>37. Kiểm tra nạp lại, đóng gói mô hình và báo cáo riêng</h2><button onclick="cp(this)">Sao chép Cell 37</button><pre># 37. Kiểm tra nạp lại, đóng gói mô hình và báo cáo riêng
+assert sha16(file16)==hash16 and read16(lockfile16)==lock16
+assert read16(out16/&#x27;test_metrics.json&#x27;)[&#x27;model_sha256&#x27;]==hash16
+restored16 = joblib.load(io.BytesIO(blob16))
+probe16 = pd.concat([Xtr16.iloc[:64],Xtr16[Xtr16.isna().any(axis=1)]])
+ref16 = model16.predict_proba(probe16)[:,1]
+check16 = restored16.predict_proba(probe16)[:,1]
+assert list(restored16.feature_names_in_)==cols16 and list(restored16.classes_)==[0,1]
+np.testing.assert_allclose(ref16,check16,rtol=0,atol=1e-12)
+assert np.array_equal(ref16&gt;=.39,check16&gt;=.39)
+json16(out16/&#x27;feature_schema.json&#x27;,schema16)
+json16(out16/&#x27;preprocessing_config.json&#x27;,dict(source13=schema16[&#x27;source13&#x27;],config13=dsp16,
+    sampling_hz=300,channels=1,feature_version=tag16,signal_unit=&#x27;mV&#x27;,
+    input=&#x27;23 ordered GD14 V1 ECG features, no V2 corrections&#x27;,
+    sqi_policy=&#x27;warning below 0.8, never exclude&#x27;,imputer=&#x27;median in fitted pipeline&#x27;))
+save16(out16/&#x27;README.txt&#x27;,(&#x27;&#x27;&#x27;ECG RF • N/A • nghiên cứu
+Đầu vào là DataFrame đúng 23 cột V1 theo feature_schema.json. Cần bộ trích xuất GD13/GD14 V1 riêng.
+Không đưa ECG thô vào pipeline. Dùng đúng phiên bản thư viện trong model_config.json.
+score_A = pipeline.predict_proba(X)[:, 1]
+Nhãn A nếu score_A &gt;= 0.39, còn lại N. Không dùng predict() với ngưỡng mặc định.
+Điểm chưa hiệu chuẩn. Chưa đánh giá lớp O hoặc nhiễu. Không dùng để chẩn đoán.
+Chỉ nạp tệp joblib từ nguồn tin cậy.&#x27;&#x27;&#x27;).encode(&#x27;utf8&#x27;))
+model_files16 = [&#x27;ecg_af_model.joblib&#x27;,&#x27;model_config.json&#x27;,&#x27;feature_schema.json&#x27;,&#x27;preprocessing_config.json&#x27;,&#x27;README.txt&#x27;]
+report_files16 = [&#x27;test_predictions.csv&#x27;,&#x27;test_metrics.json&#x27;,&#x27;feature_importance.csv&#x27;,&#x27;confusion_matrix.png&#x27;,
+                  &#x27;roc_curve.png&#x27;,&#x27;precision_recall_curve.png&#x27;,&#x27;model_config.json&#x27;]
+json16(out16/&#x27;summary.json&#x27;,dict(stage=&#x27;GD16&#x27;,status=&#x27;REVIEW&#x27;,test_evaluated=True,
+       model_sha256=hash16,reload_verified=True,probe_size=len(probe16),threshold=.39,
+       scores_sha256=sha16(cache16),train=4665,test=1167,split=sp16,tag=tag16))
+for stem,names in [(&#x27;ECG_AF_Model&#x27;,model_files16),(&#x27;GD16_Report&#x27;,report_files16+[&#x27;summary.json&#x27;])]:
+    dest = out16/(stem+&#x27;.zip&#x27;)
+    tmp = dest.with_suffix(&#x27;.tmp&#x27;)
+    with zipfile.ZipFile(tmp,&#x27;w&#x27;,zipfile.ZIP_DEFLATED) as z:
+        for name in names:
+            z.write(out16/name,name)
+        z.writestr(&#x27;SHA256.json&#x27;,json.dumps({n:sha16(out16/n) for n in names},indent=2))
+    with zipfile.ZipFile(tmp) as z:
+        assert z.testzip() is None
+        for n in names:
+            assert hashlib.sha256(z.read(n)).hexdigest()==sha16(out16/n)
+    tmp.replace(dest)
+    print(dest.name,round(dest.stat().st_size/1024,1),&#x27;KiB&#x27;)
+print(&#x27;GD16 • REVIEW • Nạp lại thành công •&#x27;,out16)
+print(&#x27;Dừng để review. Chưa tích hợp website hoặc triển khai EEG.&#x27;)</pre></article>

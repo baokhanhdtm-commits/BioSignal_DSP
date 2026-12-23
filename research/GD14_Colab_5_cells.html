@@ -1,0 +1,378 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BioSignal DSP • GD14</title>
+<style>body{background:#f0f5fa;font:16px/1.6 Segoe UI,Arial;color:#17304b;margin:0}main{max-width:950px;margin:32px auto;padding:0 16px}header{background:#122940;color:white;padding:26px;border-radius:16px}small{letter-spacing:2px;color:#6ce0cf}h1,h2{line-height:1.25;margin:10px 0}h2{font-size:20px}article{background:white;border-radius:14px;padding:20px 24px;margin:16px 0;border:1px solid #d6e0eb}button{float:right;margin:0 0 12px 14px;border:none;border-radius:8px;color:white;background:#007769;padding:12px;font-weight:600;cursor:pointer}summary{cursor:pointer;font-weight:600;color:#007769}pre{overflow:auto;font:14px/1.5 Consolas,monospace;max-height:450px;background:#13283f;color:white;padding:16px}aside{border-left:4px solid #f8b33f;padding:8px 16px;background:#fff9ef}</style>
+<script>async function copy(b){const p=b.parentNode.querySelector('pre');try{await navigator.clipboard.writeText(p.textContent);b.textContent='Đã sao chép ✓'}catch{p.parentNode.open=true;window.getSelection().selectAllChildren(p);b.textContent='Nhấn Ctrl + C'}}</script>
+<main><header><small>BIOSIGNAL DSP / GD14 / 7592f7489416</small><h1>Trích xuất đặc trưng ECG</h1>Thêm 5 ô mã sau Cell 17 trong notebook hiện tại. Dùng CPU. Nếu Colab vừa khởi động lại, bắt đầu từ Cell 18. Không cần chạy lại GD12 hoặc GD13.</header>
+<p>Giữ riêng tập test. Biểu đồ và bảng so sánh chỉ sử dụng 6.820 bản ghi train. Kết quả xuất cho cả 8.526 bản ghi để ghép theo record_id ở giai đoạn sau. Nếu Drive có nhiều lần GD13 hoàn thành, điền tên thư mục cấu hình vào SOURCE13 trong Cell 18.</p><article><button onclick="copy(this)">Sao chép Cell 18</button><h2>18 · ECG | Đối chiếu GD12–13, SQI theo lớp và kiểm tra đỉnh R trên train</h2><p>Đọc cấu hình và mã kiểm tra GD12–13. Xem hai bộ dò R trên một bản ghi gần trung vị SQI của mỗi nhóm. Sai khác với kết quả GD13 sẽ dừng xử lý.</p><details><summary>Xem mã</summary><pre>#@title 18 · ECG | Đối chiếu GD12–13, SQI theo lớp và kiểm tra đỉnh R trên train
+from pathlib import Path
+import io, re, json, hashlib, zipfile, shutil, platform
+import numpy as np, scipy, pandas as pd
+from scipy import signal as sp
+from scipy.io import loadmat
+from tqdm.auto import tqdm
+from IPython.display import display
+import matplotlib.pyplot as plt
+
+ROOT = Path(&#x27;/content/drive/MyDrive/BioSignal_DSP&#x27;)
+if not ROOT.is_dir():
+    from google.colab import drive
+    drive.mount(&#x27;/content/drive&#x27;)
+VERSION = &#x27;7592f7489416&#x27;
+D14 = ROOT/&#x27;01_Datasets&#x27;
+M14 = D14/&#x27;metadata&#x27;
+S14 = M14/&#x27;splits&#x27;/VERSION
+def check(condition, why):
+    if not condition:
+        raise ValueError(why)
+def digest(b):
+    return hashlib.sha256(b).hexdigest()
+def read14(p):
+    return json.loads(p.read_text(encoding=&#x27;utf8&#x27;))
+def write14(path,data):
+    tmp = path.with_suffix(path.suffix+&#x27;.part&#x27;)
+    tmp.write_bytes(data)
+    tmp.replace(path)
+def csv14(df,path):
+    write14(path,df.to_csv(index=False,float_format=&#x27;%.17g&#x27;).encode(&#x27;utf-8-sig&#x27;))
+def json14(obj,path):
+    write14(path,json.dumps(obj,indent=2,ensure_ascii=False,allow_nan=False).encode())
+def plot14(name):
+    plt.tight_layout()
+    plt.savefig(REPORT14/(name+&#x27;.png&#x27;),dpi=180,bbox_inches=&#x27;tight&#x27;)
+    plt.show()
+    plt.close()
+
+parts14 = {n:(S14/n).read_bytes().decode() for n in [&#x27;ecg_splits.csv&#x27;,&#x27;ecg_splits.json&#x27;,
+    &#x27;eeg_splits.csv&#x27;,&#x27;eeg_splits.json&#x27;,&#x27;ecg_duplicate_review.csv&#x27;,&#x27;eeg_duration_review.csv&#x27;,&#x27;gd12_summary.json&#x27;]}
+check(digest(json.dumps(parts14,sort_keys=True).encode())[:12]==VERSION,&#x27;Phân tập GD12 thay đổi&#x27;)
+check(digest((M14/&#x27;ecg_manifest.csv&#x27;).read_bytes())==read14(S14/&#x27;gd12_summary.json&#x27;)[&#x27;input_hashes&#x27;][&#x27;ecg&#x27;],
+      &#x27;Sai manifest ECG&#x27;)
+# Nếu có nhiều lần chạy, điền đúng tên thư mục sau 7592f7489416 vào SOURCE13.
+SOURCE13 = &#x27;&#x27;
+base13 = ROOT/&#x27;05_Results/GD13&#x27;/VERSION
+runs13 = [p.parent for p in base13.glob(&#x27;*/summary.json&#x27;) if read14(p).get(&#x27;status&#x27;)==&#x27;COMPLETE&#x27;]
+if not SOURCE13 and len(runs13)!=1:
+    raise ValueError(f&#x27;Điền SOURCE13 rồi chạy lại. Các lần COMPLETE: {[p.name for p in runs13]}&#x27;)
+prev14 = base13/SOURCE13 if SOURCE13 else runs13[0]
+check(prev14 in runs13,&#x27;GD13 chưa hoàn tất&#x27;)
+config14 = read14(prev14/&#x27;config.json&#x27;)
+check(digest(json.dumps(config14,sort_keys=True).encode())[:10]==prev14.name and
+      config14[&#x27;split&#x27;]==VERSION and config14[&#x27;revision&#x27;]==&#x27;gd13.1&#x27; and config14[&#x27;ecg_hz&#x27;]==[.5,40]
+      and config14[&#x27;order&#x27;]==4 and config14[&#x27;tolerance_ms&#x27;]==80,&#x27;Cấu hình GD13 không khớp&#x27;)
+q14 = pd.read_csv(prev14/&#x27;ecg_quality.csv&#x27;)
+E = pd.read_csv(S14/&#x27;ecg_splits.csv&#x27;).merge(pd.read_csv(M14/&#x27;ecg_manifest.csv&#x27;),
+    on=[&#x27;record_id&#x27;,&#x27;label&#x27;],validate=&#x27;one_to_one&#x27;)
+E = E.merge(q14[[&#x27;record_id&#x27;,&#x27;split&#x27;,&#x27;sqi&#x27;,&#x27;n_pt&#x27;,&#x27;n_threshold&#x27;,&#x27;polarity&#x27;,&#x27;review&#x27;]],
+            on=[&#x27;record_id&#x27;,&#x27;split&#x27;],validate=&#x27;one_to_one&#x27;).sort_values(&#x27;record_id&#x27;).reset_index(drop=True)
+check(len(E)==8526 and E.signal_hash.is_unique and E.sqi.between(0,1).all()
+      and E.split.value_counts().to_dict()=={&#x27;train&#x27;:6820,&#x27;test&#x27;:1706}
+      and E.cv_fold.eq(0).equals(E.split.eq(&#x27;test&#x27;)),&#x27;ID, hash, fold hoặc SQI sai&#x27;)
+T14 = E[E.split.eq(&#x27;train&#x27;)].copy()
+LABELS = [&#x27;N&#x27;,&#x27;A&#x27;,&#x27;O&#x27;,&#x27;~&#x27;]
+COLORS = [&#x27;#007d72&#x27;,&#x27;#cc414b&#x27;,&#x27;#d67d08&#x27;,&#x27;#586782&#x27;]
+run14 = dict(revision=&#x27;gd14.1&#x27;,split=VERSION,source13=prev14.name,
+             quality_sha256=digest((prev14/&#x27;ecg_quality.csv&#x27;).read_bytes()),
+             python=platform.python_version(),numpy=np.__version__,scipy=scipy.__version__,pandas=pd.__version__)
+TAG14 = digest(json.dumps(run14,sort_keys=True).encode())[:12]
+REPORT14 = ROOT/&#x27;05_Results/GD14&#x27;/VERSION/TAG14
+DEST14 = ROOT/&#x27;03_Features/ECG&#x27;/VERSION/TAG14
+CACHE14 = REPORT14/&#x27;checkpoints&#x27;
+for folder in (CACHE14,DEST14):
+    folder.mkdir(parents=True,exist_ok=True)
+print(&#x27;GD13&#x27;,prev14.name,&#x27;• GD14&#x27;,TAG14,&#x27;• Chỉ so sánh train&#x27;)
+summary_sqi14 = T14.assign(low=T14.sqi&lt;config14[&#x27;sqi_warn&#x27;]).groupby(&#x27;label&#x27;).agg(
+    records=(&#x27;sqi&#x27;,&#x27;size&#x27;),median_sqi=(&#x27;sqi&#x27;,&#x27;median&#x27;),low_count=(&#x27;low&#x27;,&#x27;sum&#x27;),
+    low_pct=(&#x27;low&#x27;,lambda a:100*a.mean()),flagged=(&#x27;review&#x27;,&#x27;sum&#x27;)).reindex(LABELS).reset_index()
+display(summary_sqi14.round(3))
+csv14(summary_sqi14,REPORT14/&#x27;train_sqi.csv&#x27;)
+
+# Dùng lại đúng thuật toán GD13 kể cả khi Colab vừa khởi động lại.
+def band(x,fs,edges,order=4):
+    sos = sp.butter(order,edges,btype=&#x27;bandpass&#x27;,fs=fs,output=&#x27;sos&#x27;)
+    y = sp.sosfiltfilt(sos,x,axis=-1)
+    check(np.isfinite(y).all(),&#x27;Lọc trả NaN/Inf&#x27;)
+    return y
+
+
+# Đọc đúng cặp MAT/HEA trong ZIP, không giải nén hàng nghìn tệp lên Drive.
+def ecg_input(z,row):
+    k = row.record_id
+    lines = [s.split() for s in z.read(hea[k]).decode().splitlines() if s.strip() and not s.startswith(&#x27;#&#x27;)]
+    h,lead = lines[:2]
+    x = loadmat(io.BytesIO(z.read(mat[k])))[&#x27;val&#x27;]
+    fs = int(h[2])
+    check(h[0]==k and h[1]==&#x27;1&#x27; and fs==row.fs==300 and x.shape==(1,int(h[3]))
+          and x.size==row.n_samples and digest(x.tobytes())==row.signal_hash,&#x27;MAT/HEA lệch GD12&#x27;)
+    a = re.fullmatch(r&#x27;([0-9.]+)(?:\((-?\d+)\))?(?:/mV)?&#x27;,lead[2])
+    check(lead[0]==k+&#x27;.mat&#x27; and a and float(a[1])&gt;0,&#x27;Kiểm tra gain và đơn vị mV&#x27;)
+    return (x[0].astype(float)-int(a[2] or lead[4]))/float(a[1]),fs
+
+# Lab 6: Pan–Tompkins giản lược và ngưỡng theo phân vị 99,5.
+def r_detectors(y,fs):
+    v = y-np.median(y)
+    sign = -1 if abs(np.percentile(v,0.5))&gt;np.percentile(v,99.5) else 1
+    v = sign*v
+    b = band(v,fs,[5,15],2)
+    w,d,r = int(.15*fs),int(.25*fs),int(.08*fs)
+    mwi = np.convolve(np.diff(b,prepend=b[0])**2,np.ones(w)/w,&#x27;same&#x27;)
+    c = np.minimum(mwi,np.percentile(mwi,98))
+    peaks = []
+    for p in sp.find_peaks(mwi,height=c.mean()+.2*c.std(),distance=d)[0]:
+        lo = max(0,p-r)
+        j = lo+np.argmax(b[lo:p+r])
+        if not peaks or j-peaks[-1]&gt;=d:
+            peaks.append(j)
+    alt = sp.find_peaks(v,height=.45*np.percentile(v,99.5),distance=int(.4*fs))[0]
+    return np.array(peaks,dtype=int),alt,sign
+
+def agreement(a,b,tol):
+    i=j=m=0
+    while i&lt;len(a) and j&lt;len(b):
+        if abs(a[i]-b[j])&lt;=tol:
+            m+=1
+            i+=1
+            j+=1
+        elif a[i]&lt;b[j]:
+            i+=1
+        else:
+            j+=1
+    return 2*m/(len(a)+len(b)) if len(a)+len(b) else 0.
+
+
+def zip_index(z,ext):
+    names = [n for n in z.namelist() if n.endswith(ext)]
+    idx = {Path(n).stem:n for n in names}
+    check(len(idx)==len(names) and set(E.record_id)&lt;=set(idx),&#x27;ZIP thiếu hoặc trùng &#x27;+ext)
+    return idx
+
+
+archive14 = Path(&#x27;/content&#x27;)/(&#x27;gd14_&#x27;+VERSION+&#x27;.zip&#x27;)
+shutil.copyfile(D14/&#x27;ECG/PhysioNet_2017/training2017.zip&#x27;,archive14)
+def prepare14(z,row):
+    x,fs = ecg_input(z,row)
+    y = band(x,fs,config14[&#x27;ecg_hz&#x27;],config14[&#x27;order&#x27;])
+    p,q,s = r_detectors(y,fs)
+    score = agreement(p,q,round(fs*config14[&#x27;tolerance_ms&#x27;]/1000))
+    check((len(p),len(q),s)==(row.n_pt,row.n_threshold,row.polarity)
+          and abs(score-row.sqi)&lt;1e-9, &#x27;Sai khác bộ dò GD13: &#x27;+row.record_id)
+    return y,p,q,s,fs
+
+with zipfile.ZipFile(archive14) as z:
+    mat,hea = zip_index(z,&#x27;.mat&#x27;),zip_index(z,&#x27;.hea&#x27;)
+    fig,axes = plt.subplots(4,1,figsize=(14,9))
+    for ax,label,color in zip(axes,LABELS,COLORS):
+        part = T14[T14.label==label]
+        row = part.loc[(part.sqi-part.sqi.median()).abs().idxmin()]
+        y,p,q,sign,fs = prepare14(z,row)
+        n = min(10*fs,len(y))
+        ax.plot(np.arange(n)/fs,y[:n],lw=.9,color=color)
+        for idx,marker,name,c in [(p,&#x27;o&#x27;,&#x27;Pan–Tompkins&#x27;,&#x27;#26335b&#x27;),(q,&#x27;x&#x27;,&#x27;Ngưỡng&#x27;,&#x27;#e57600&#x27;)]:
+            j = idx[idx&lt;n]
+            ax.scatter(j/fs,y[j],marker=marker,s=30,color=c,label=name)
+        ax.set(title=f&#x27;{label} • {row.record_id} • SQI toàn bản ghi {row.sqi:.3f}&#x27;,ylabel=&#x27;mV&#x27;)
+    axes[0].legend(ncol=2)
+    axes[-1].set_xlabel(&#x27;Giây&#x27;)
+    plot14(&#x27;01_train_peaks&#x27;)</pre></details></article><article><button onclick="copy(this)">Sao chép Cell 19</button><h2>19 · Lab 6 | RR, BPM và biến thiên RR trên toàn bản ghi</h2><p>BPM = 60.000 / RR trung bình (ms). SDRR dùng độ lệch chuẩn mẫu, RMSSD dùng căn trung bình bình phương chênh RR kế tiếp. pRR50 đếm chênh tuyệt đối trên 50 ms. Chưa xác nhận các nhịp NN.</p><details><summary>Xem mã</summary><pre>#@title 19 · Lab 6 | RR, BPM và biến thiên RR trên toàn bản ghi
+# Không coi RR là NN. Giữ nguyên nhịp bất quy tắc, trả NaN khi thiếu dữ liệu.
+def rr14(peaks,fs):
+    p = np.asarray(peaks,dtype=np.int64)
+    check(fs&gt;0 and p.ndim==1 and np.all(np.diff(p)&gt;0),&#x27;Đỉnh phải tăng nghiêm ngặt&#x27;)
+    rr = np.diff(p)*1000./fs
+    bpm = 60000./rr
+    d = np.diff(rr)
+    nan = float(&#x27;nan&#x27;)
+    enough = len(rr)&gt;=5
+    sd = rr.std(ddof=1) if enough else nan
+    return dict(rr_mean_ms=rr.mean() if rr.size else nan,
+        rr_median_ms=np.median(rr) if rr.size else nan,
+        bpm_mean=60000/rr.mean() if rr.size else nan,
+        bpm_min=bpm.min() if rr.size else nan,bpm_max=bpm.max() if rr.size else nan,
+        bpm_std=bpm.std(ddof=0) if enough else nan,
+        sdrr_ms=sd,rmssd_ms=np.sqrt(np.mean(d**2)) if enough else nan,
+        cvrr_pct=100*sd/rr.mean() if enough else nan,
+        prr50_pct=100*np.mean(np.abs(d)&gt;50) if enough else nan)
+
+# Nhịp đều và chuỗi RR đã biết để kiểm tra đơn vị và ngưỡng &gt; 50 ms.
+regular14 = rr14(np.arange(7)*300,300)
+assert regular14[&#x27;bpm_mean&#x27;]==60 and regular14[&#x27;rmssd_ms&#x27;]==0
+toy14 = rr14(np.cumsum([0,300,315,300,330,300]),300)
+assert np.isclose(toy14[&#x27;prr50_pct&#x27;],50) and np.isclose(toy14[&#x27;rmssd_ms&#x27;],np.sqrt(6250))
+assert np.isnan(rr14([50,350],300)[&#x27;sdrr_ms&#x27;])
+print(&#x27;Đạt kiểm tra nhịp đều, ngưỡng 50 ms và chuỗi ngắn.&#x27;)
+# Ví dụ trên train. Cell 20 sẽ tính tất cả đặc trưng trong cùng một lượt đọc ZIP.
+fig,axes = plt.subplots(2,1,figsize=(13,5))
+examples14 = []
+with zipfile.ZipFile(archive14) as z:
+    for ax,label,color in zip(axes,[&#x27;N&#x27;,&#x27;A&#x27;],COLORS):
+        g = T14[(T14.label==label)&amp;(T14.n_pt&gt;=6)]
+        row = g.loc[(g.sqi-g.sqi.median()).abs().idxmin()]
+        y,p,q,sign,fs = prepare14(z,row)
+        examples14.append(dict(record_id=row.record_id,label=label,**rr14(p,fs)))
+        ax.plot(p[1:]/fs,np.diff(p)*1000/fs,&#x27;o-&#x27;,lw=1,ms=4,color=color)
+        ax.set(title=f&#x27;{label} • {row.record_id}&#x27;,ylabel=&#x27;RR (ms)&#x27;)
+        ax.grid(alpha=.2)
+axes[-1].set_xlabel(&#x27;Thời gian đỉnh R thứ hai (s)&#x27;)
+plot14(&#x27;02_rr_examples&#x27;)
+display(pd.DataFrame(examples14).set_index(&#x27;record_id&#x27;).T)
+print(&#x27;BPM trung bình = 60 000 / RR trung bình (ms). SDRR và pRR50 dùng đỉnh tự động, chưa xác nhận NN.&#x27;)</pre></details></article><article><button onclick="copy(this)">Sao chép Cell 20</button><h2>20 · Poincaré, hình thái, phổ Welch và trích xuất theo lô</h2><p>SD1, SD2 đo độ phân tán vuông góc và dọc đường đồng nhất trên đồ thị Poincaré. Tính tương quan với nhịp mẫu, PSD Welch và entropy phổ chuẩn hóa. Lưu tiến độ mỗi 250 bản ghi. Nếu sửa thuật toán, tăng revision ở Cell 18 trước khi chạy lại.</p><details><summary>Xem mã</summary><pre>#@title 20 · Poincaré, hình thái, phổ Welch và trích xuất theo lô
+def shape14(y,p,sign,fs):
+    # SD1, SD2 là độ lệch chuẩn trên hai trục xoay 45 độ của cặp RR liên tiếp.
+    rr = np.diff(p)*1000./fs
+    sd1 = sd2 = ratio = np.nan
+    if len(rr)&gt;=5:
+        sd1 = np.std(np.diff(rr)/np.sqrt(2),ddof=1)
+        sd2 = np.std((rr[1:]+rr[:-1])/np.sqrt(2),ddof=1)
+        if sd2&gt;1e-9:
+            ratio = sd1/sd2
+    # Nhịp đủ cửa sổ [-100, +150) ms. Trừ trung vị từng đoạn, căn theo R.
+    left,right = round(fs*.1),round(fs*.15)
+    valid = p[(p&gt;=left)&amp;(p+right&lt;=len(y))]
+    amp = spread = ptp = corr = np.nan
+    if valid.size&gt;=3:
+        beats = sign*y[valid[:,None]+np.arange(-left,right)]
+        beats = beats-np.median(beats,axis=1,keepdims=True)
+        a = beats[:,left]
+        amp = np.median(a)
+        spread = np.median(abs(a-amp))
+        ptp = np.median(np.ptp(beats,axis=1))
+        template = np.median(beats,axis=0)
+        template -= template.mean()
+        beats -= beats.mean(axis=1,keepdims=True)
+        denom = np.linalg.norm(beats,axis=1)*np.linalg.norm(template)
+        ok = denom&gt;1e-12
+        if ok.sum()&gt;=3:
+            corr = np.median(np.clip((beats[ok]@template)/denom[ok],-1,1))
+    return dict(sd1_ms=sd1,sd2_ms=sd2,sd1_sd2=ratio,r_median_mv=amp,
+                r_mad_mv=spread,beat_ptp_mv=ptp,template_corr=corr),int(valid.size)
+
+def spectrum14(y,fs):
+    # Welch của dạng sóng ECG, không phải PSD của chuỗi RR.
+    w = round(4*fs)
+    check(len(y)&gt;=w,&#x27;Cần ít nhất 4 giây&#x27;)
+    f,ps = sp.welch(y,fs=fs,window=&#x27;hann&#x27;,nperseg=w,noverlap=w//2,scaling=&#x27;density&#x27;)
+    mask = (f&gt;=.5)&amp;(f&lt;=40)
+    f,ps = f[mask],ps[mask]
+    total = ps.sum()
+    weights = ps/total if total&gt;0 else np.full_like(ps,np.nan)
+    pos = weights[weights&gt;0]
+    entropy = -np.sum(pos*np.log2(pos))/np.log2(len(ps)) if pos.size else np.nan
+    return dict(power_mv2=total*fs/w,rel_05_5=weights[f&lt;5].sum(),
+                rel_5_15=weights[(f&gt;=5)&amp;(f&lt;15)].sum(),rel_15_40=weights[f&gt;=15].sum(),
+                centroid_hz=np.sum(f*weights),spectral_entropy=entropy)
+
+def extract14(y,p,sign,fs):
+    morph,n = shape14(y,p,sign,fs)
+    return {**rr14(p,fs),**morph,**spectrum14(y,fs)},n
+
+# Không truyền nhãn hoặc fold vào các hàm tính đặc trưng.
+def batch14():
+    batches,errors = [],[]
+    with zipfile.ZipFile(archive14) as z:
+        for start in tqdm(range(0,len(E),250),desc=&#x27;GD14 • lô 250&#x27;):
+            block = E.iloc[start:start+250]
+            path = CACHE14/f&#x27;batch_{start:05}.csv&#x27;
+            if path.exists():
+                frame = pd.read_csv(path,float_precision=&#x27;round_trip&#x27;)
+                check(frame.record_id.tolist()==block.record_id.tolist(),&#x27;Checkpoint lệch ID&#x27;)
+            else:
+                rows = []
+                for row in block.itertuples():
+                    try:
+                        y,p,q,sign,fs = prepare14(z,row)
+                        values,n = extract14(y,p,sign,fs)
+                        rows.append(dict(record_id=row.record_id,n_rr=max(0,len(p)-1),
+                                         n_beats_full=n,**values))
+                    except Exception as err:
+                        errors.append(dict(record_id=row.record_id,reason=str(err)[:350]))
+                frame = pd.DataFrame(rows)
+                if not errors or len(frame)==len(block):
+                    csv14(frame,path)
+            batches.append(frame)
+            if len(errors)&gt;=10:
+                break
+    csv14(pd.DataFrame(errors,columns=[&#x27;record_id&#x27;,&#x27;reason&#x27;]),REPORT14/&#x27;errors.csv&#x27;)
+    if errors:
+        display(pd.DataFrame(errors).head())
+        raise ValueError(&#x27;Dừng. Kiểm tra errors.csv rồi chạy lại Cell 20. Các lô hoàn tất được giữ.&#x27;)
+    return pd.concat(batches,ignore_index=True)
+
+features14 = None
+features14 = batch14()
+cols14 = [c for c in features14 if c not in [&#x27;record_id&#x27;,&#x27;n_rr&#x27;,&#x27;n_beats_full&#x27;]]
+check(len(cols14)==23 and len(features14)==len(E),&#x27;Sai kích thước bảng&#x27;)
+train14 = T14.merge(features14,on=&#x27;record_id&#x27;,validate=&#x27;one_to_one&#x27;)
+print(&#x27;Số bản ghi và số đặc trưng&#x27;,len(features14),len(cols14))
+print(&#x27;Train • Ít hơn 5 RR:&#x27;,int((train14.n_rr&lt;5).sum()),&#x27;• Ít hơn 3 nhịp đủ cửa sổ:&#x27;,int((train14.n_beats_full&lt;3).sum()))
+display(train14[[&#x27;record_id&#x27;,&#x27;n_rr&#x27;,&#x27;n_beats_full&#x27;,&#x27;sd1_ms&#x27;,&#x27;sd2_ms&#x27;,&#x27;template_corr&#x27;,&#x27;spectral_entropy&#x27;]].head())</pre></details></article><article><button onclick="copy(this)">Sao chép Cell 21</button><h2>21 · So sánh 4 nhóm trên train | Trung vị, tứ phân vị và tỷ lệ thiếu</h2><p>So sánh N, A, O và ~. Mỗi hộp thể hiện khoảng tứ phân vị, vạch giữa là trung vị. Số n dưới từng hộp chỉ tính bản ghi đủ dữ liệu.</p><details><summary>Xem mã</summary><pre>#@title 21 · So sánh 4 nhóm trên train | Trung vị, tứ phân vị và tỷ lệ thiếu
+check(features14 is not None and len(train14)==6820 and train14.split.eq(&#x27;train&#x27;).all(),&#x27;Chạy lại Cell 20&#x27;)
+focus14 = {&#x27;bpm_mean&#x27;:&#x27;BPM trung bình&#x27;,&#x27;rmssd_ms&#x27;:&#x27;RMSSD (ms)&#x27;,&#x27;prr50_pct&#x27;:&#x27;pRR50 (%)&#x27;,
+           &#x27;sd1_sd2&#x27;:&#x27;SD1 / SD2&#x27;,&#x27;template_corr&#x27;:&#x27;Tương quan với nhịp mẫu&#x27;,&#x27;spectral_entropy&#x27;:&#x27;Entropy phổ&#x27;}
+stats14 = train14.melt(id_vars=&#x27;label&#x27;,value_vars=cols14,var_name=&#x27;feature&#x27;).groupby(
+    [&#x27;feature&#x27;,&#x27;label&#x27;]).value.agg(n=&#x27;count&#x27;,total=&#x27;size&#x27;,median=&#x27;median&#x27;,
+    q1=lambda v:v.quantile(.25),q3=lambda v:v.quantile(.75)).reset_index()
+stats14[&#x27;missing_pct&#x27;] = (1-stats14.n/stats14.total)*100
+csv14(stats14,REPORT14/&#x27;train_class_summary.csv&#x27;)
+display(stats14.pivot(index=&#x27;feature&#x27;,columns=&#x27;label&#x27;,values=&#x27;median&#x27;).reindex(
+    index=list(focus14),columns=LABELS).round(4))
+fig,axes = plt.subplots(2,3,figsize=(14,8))
+for ax,(col,title) in zip(axes.flat,focus14.items()):
+    values = [train14.loc[train14.label==k,col].dropna().to_numpy() for k in LABELS]
+    boxes = ax.boxplot(values,showfliers=False,patch_artist=True,medianprops={&#x27;color&#x27;:&#x27;#12243e&#x27;,&#x27;linewidth&#x27;:2})
+    for box,color in zip(boxes[&#x27;boxes&#x27;],COLORS):
+        box.set_facecolor(color)
+        box.set_alpha(.65)
+    ax.set_xticks(range(1,5),[f&#x27;{k} (n={len(v)})&#x27; for k,v in zip(LABELS,values)])
+    ax.set_title(title)
+    ax.grid(axis=&#x27;y&#x27;,alpha=.2)
+plot14(&#x27;03_train_features&#x27;)
+print(&#x27;N bình thường • A rung nhĩ • O nhịp khác • ~ nhiễu. Ẩn điểm ngoài râu để dễ đọc, giữ nguyên dữ liệu.&#x27;)
+print(&#x27;Mỗi n là số bản ghi có giá trị cho chỉ số đó. Các nhóm có thể chồng lấn.&#x27;)</pre></details></article><article><button onclick="copy(this)">Sao chép Cell 22</button><h2>22 · Kiểm tra đầu ra, xuất CSV và mô tả đặc trưng | Dừng GD14</h2><p>Kiểm tra rồi xuất 23 cột số cùng ID vào 03_Features/ECG. Nhãn và fold lưu riêng. Để nguyên NaN khi thiếu khoảng RR hoặc nhịp đủ cửa sổ. Mọi bảng kiểm tra và đồ thị lưu trong 05_Results/GD14.</p><details><summary>Xem mã</summary><pre>#@title 22 · Kiểm tra đầu ra, xuất CSV và mô tả đặc trưng | Dừng GD14
+check(features14 is not None and features14.record_id.tolist()==E.record_id.tolist(),&#x27;ID sai hoặc thiếu&#x27;)
+X14 = features14.set_index(&#x27;record_id&#x27;)[cols14]
+check(X14.index.is_unique and len(X14)==8526 and not np.isinf(X14.to_numpy()).any(),&#x27;ID trùng hoặc Inf&#x27;)
+check(X14.notna().any(axis=1).all(),&#x27;Có bản ghi thiếu toàn bộ đặc trưng&#x27;)
+check((features14.n_rr==np.maximum(E.n_pt-1,0)).all(),&#x27;Số RR khác GD13&#x27;)
+check(np.allclose((X14.bpm_mean*X14.rr_mean_ms).dropna(),60000),&#x27;BPM sai đơn vị&#x27;)
+check(X14.prr50_pct.dropna().between(0,100).all() and X14.template_corr.dropna().between(-1,1).all(),
+      &#x27;Tỷ lệ hoặc tương quan ngoài miền&#x27;)
+check(X14.spectral_entropy.dropna().between(-1e-9,1+1e-9).all(),&#x27;Entropy ngoài miền&#x27;)
+rel14 = X14[[&#x27;rel_05_5&#x27;,&#x27;rel_5_15&#x27;,&#x27;rel_15_40&#x27;]].dropna()
+check(np.allclose(rel14.sum(axis=1),1),&#x27;Sai tổng công suất tương đối&#x27;)
+check(set(T14.signal_hash).isdisjoint(E.loc[E.split==&#x27;test&#x27;,&#x27;signal_hash&#x27;]),&#x27;Trùng train/test&#x27;)
+for k in range(1,6):
+    check(set(T14.loc[T14.cv_fold==k,&#x27;label&#x27;])==set(LABELS),&#x27;Fold thiếu lớp&#x27;)
+check(set(T14.cv_fold)==set(range(1,6)),&#x27;Sai fold train&#x27;)
+# Chỉ chuẩn hóa cấu trúc. Điền NaN, chuẩn hóa giá trị và chọn đặc trưng ở từng fold GD15.
+missing14 = train14[cols14].isna().sum().rename(&#x27;n_missing&#x27;).reset_index()
+missing14.columns = [&#x27;feature&#x27;,&#x27;n_missing&#x27;]
+missing14[&#x27;pct_train&#x27;] = 100*missing14.n_missing/len(train14)
+csv14(missing14,REPORT14/&#x27;train_missing.csv&#x27;)
+display(missing14[missing14.n_missing&gt;0].round(3))
+units14 = [&#x27;ms&#x27;,&#x27;ms&#x27;,&#x27;bpm&#x27;,&#x27;bpm&#x27;,&#x27;bpm&#x27;,&#x27;bpm&#x27;,&#x27;ms&#x27;,&#x27;ms&#x27;,&#x27;%&#x27;,&#x27;%&#x27;,
+           &#x27;ms&#x27;,&#x27;ms&#x27;,&#x27;ratio&#x27;,&#x27;mV&#x27;,&#x27;mV&#x27;,&#x27;mV&#x27;,&#x27;correlation&#x27;,
+           &#x27;mV²&#x27;,&#x27;fraction&#x27;,&#x27;fraction&#x27;,&#x27;fraction&#x27;,&#x27;Hz&#x27;,&#x27;normalized&#x27;]
+schema14 = dict(**run14,tag=TAG14,columns=cols14,units=dict(zip(cols14,units14)),
+    groups=dict(rr=cols14[:10],poincare=cols14[10:13],morphology=cols14[13:17],welch=cols14[17:]),
+    input=dict(fs=300,unit=&#x27;mV&#x27;,band_hz=[0.5,40],order=4,detector=&#x27;GD13 Pan-Tompkins&#x27;),
+    rules=dict(min_rr_variability=5,min_full_beats=3,beat_ms=[-100,150],
+               welch_seconds=4,overlap_seconds=2,bands=[&#x27;[0.5,5)&#x27;,&#x27;[5,15)&#x27;,&#x27;[15,40]&#x27;],
+               rr=&#x27;automatic RR, not verified NN&#x27;,sdrr_ddof=1,
+               missing=&#x27;NaN; fit imputer within training folds only&#x27;))
+index14 = E[[&#x27;record_id&#x27;,&#x27;label&#x27;,&#x27;split&#x27;,&#x27;cv_fold&#x27;]].copy()
+qc14 = E[[&#x27;record_id&#x27;,&#x27;sqi&#x27;,&#x27;review&#x27;,&#x27;n_pt&#x27;,&#x27;n_threshold&#x27;,&#x27;polarity&#x27;]].merge(
+    features14[[&#x27;record_id&#x27;,&#x27;n_rr&#x27;,&#x27;n_beats_full&#x27;]],on=&#x27;record_id&#x27;,validate=&#x27;one_to_one&#x27;)
+csv14(X14.reset_index(),DEST14/&#x27;ecg_features.csv&#x27;)
+csv14(index14,DEST14/&#x27;ecg_index.csv&#x27;)
+csv14(qc14,REPORT14/&#x27;ecg_qc.csv&#x27;)
+json14(schema14,DEST14/&#x27;ecg_feature_schema.json&#x27;)
+back14 = pd.read_csv(DEST14/&#x27;ecg_features.csv&#x27;,index_col=&#x27;record_id&#x27;,float_precision=&#x27;round_trip&#x27;)
+check(back14.index.equals(X14.index) and list(back14)==cols14 and
+      np.allclose(back14,X14,equal_nan=True),&#x27;CSV đọc lại khác dữ liệu nguồn&#x27;)
+summary14 = dict(status=&#x27;COMPLETE&#x27;,tag=TAG14,records=len(X14),features=len(cols14),
+                 train=len(T14),test=len(E)-len(T14),train_rows_with_nan=int(train14[cols14].isna().any(axis=1).sum()),
+                 train_low_sqi=int(summary_sqi14.low_count.sum()),
+                 sha256={n:digest((DEST14/n).read_bytes()) for n in
+                         [&#x27;ecg_features.csv&#x27;,&#x27;ecg_index.csv&#x27;,&#x27;ecg_feature_schema.json&#x27;]})
+json14(summary14,REPORT14/&#x27;summary.json&#x27;)
+display(pd.Series({k:v for k,v in summary14.items() if k!=&#x27;sha256&#x27;},name=&#x27;GD14&#x27;).to_frame())
+print(&#x27;Đặc trưng:&#x27;,DEST14,&#x27;\nBáo cáo:&#x27;,REPORT14)
+print(&#x27;Dừng GD14 để review. Chưa fit mô hình hoặc đánh giá test.&#x27;)</pre></details></article><aside>Gửi kết quả Cell 18, 21, 22 và thông báo lỗi nếu có. Dừng tại GD14. Chưa huấn luyện ML.</aside></main></html>

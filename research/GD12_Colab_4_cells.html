@@ -1,0 +1,219 @@
+<!doctype html><meta charset=utf-8><title>BioSignal DSP · GD12</title><style>body{max-width:960px;margin:42px auto;padding:0 24px;font:17px/1.6 Segoe UI;color:#132940;background:#f3f7fa}article{background:white;border:1px solid #cedbe5;border-radius:14px;padding:18px;margin:18px 0}button{float:right;border:none;border-radius:8px;padding:12px 16px;background:#00695c;color:white;cursor:pointer}pre{overflow:auto;background:#102339;color:#deefff;padding:14px;max-height:340px;font:14px/1.5 Consolas}summary{cursor:pointer;color:#00695c}h2{font-size:19px;margin:4px 0 12px}</style>
+<h1>BioSignal DSP · GD12.8 – 12.9</h1>Giữ nguyên các cell đến bước đọc sub-002. Trong Colab, thêm 4 ô mã theo thứ tự bên dưới. Dùng phiên đã kết nối Drive và cài MNE. Nếu gặp lỗi, dừng tại ô đó. Khi chạy lại, các bảng và hình cùng tên trong GD12 sẽ được cập nhật.
+<script>async function copy(b){const p=b.parentNode.querySelector('pre');try{await navigator.clipboard.writeText(p.textContent);b.textContent='Đã sao chép'}catch{p.parentNode.open=true;window.getSelection().selectAllChildren(p);b.textContent='Nhấn Ctrl + C'}}</script><article><button onclick="copy(this)">Sao chép mã</button><h2>1 · Kiểm tra môi trường và dữ liệu đầu vào</h2><details><summary>Xem mã Python</summary><pre>#@title 1 · Kiểm tra môi trường và dữ liệu đầu vào
+from pathlib import Path
+import hashlib, json, platform, shutil, zipfile
+import numpy as np, pandas as pd, scipy, sklearn, mne
+import matplotlib.pyplot as plt
+from scipy.io import loadmat
+from tqdm.auto import tqdm
+
+ROOT = Path(&#x27;/content/drive/MyDrive/BioSignal_DSP&#x27;)
+ECG = ROOT / &#x27;01_Datasets/ECG/PhysioNet_2017&#x27;
+EEG = ROOT / &#x27;01_Datasets/EEG/Data&#x27;
+META = ROOT / &#x27;01_Datasets/metadata&#x27;
+OUT = ROOT / &#x27;05_Results/GD12&#x27;
+TEMP = Path(&#x27;/content/BioSignal_DSP/ECG&#x27;)
+RANDOM_STATE = 42
+
+for path in [ECG/&#x27;training2017.zip&#x27;, ECG/&#x27;REFERENCE-v3.csv&#x27;, EEG/&#x27;participants.tsv&#x27;]:
+    if not path.is_file():
+        raise FileNotFoundError(f&#x27;Kiểm tra kết nối Drive và đường dẫn {path}&#x27;)
+for folder in [META, OUT, TEMP]:
+    folder.mkdir(parents=True, exist_ok=True)
+
+env = dict(python=platform.python_version(), random_state=RANDOM_STATE)
+env.update({m.__name__: m.__version__ for m in [np, pd, scipy, sklearn, mne]})
+(OUT/&#x27;environment.json&#x27;).write_text(json.dumps(env, indent=2))
+display(pd.DataFrame([env]))
+
+def save_table(table, name):
+    table.to_csv(OUT / (name + &#x27;.csv&#x27;), index=False)
+
+def show_plot(name):
+    plt.tight_layout()
+    plt.savefig(OUT / (name + &#x27;.png&#x27;), dpi=250, bbox_inches=&#x27;tight&#x27;)
+    plt.show()
+    plt.close()
+
+def audit(ids, reader, name):
+    rows, errors = [], []
+    for i, key in enumerate(tqdm(sorted(ids), desc=name.upper()), 1):
+        try:
+            rows.append(reader(key))
+        except Exception as exc:
+            errors.append(dict(id=key, error=str(exc)))
+        if name == &#x27;eeg&#x27; and i % 10 == 0:
+            save_table(pd.DataFrame(rows), &#x27;eeg_checkpoint&#x27;)
+    save_table(pd.DataFrame(errors, columns=[&#x27;id&#x27;,&#x27;error&#x27;]), name+&#x27;_errors&#x27;)
+    print(f&#x27;{name.upper()} • Đọc được {len(rows)}/{len(ids)} • Lỗi {len(errors)}&#x27;)
+    if errors:
+        display(pd.DataFrame(errors).head())
+    if not rows:
+        raise ValueError(&#x27;Không đọc được bản ghi nào. Dừng để kiểm tra.&#x27;)
+    return pd.DataFrame(rows)
+
+def distribution(df, col, names, colors, filename):
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4))
+    counts = df[col].value_counts().reindex(names, fill_value=0)
+    bars = axes[0].bar(list(names.values()), counts, color=colors)
+    axes[0].bar_label(bars, padding=3)
+    axes[0].set_ylim(0, counts.max()*1.16)
+    axes[0].set_title(&#x27;Số lượng theo nhóm&#x27;)
+    if col == &#x27;label&#x27;:
+        axes[1].hist(df.duration_sec, bins=40, color=&#x27;#2073ab&#x27;)
+        axes[1].set_xlabel(&#x27;Giây&#x27;)
+    else:
+        axes[1].boxplot([df.loc[df[col]==k,&#x27;duration_sec&#x27;]/60 for k in names])
+        axes[1].set_xticks([1,2,3], list(names.values()))
+        axes[1].set_ylabel(&#x27;Phút&#x27;)
+    axes[1].set_title(&#x27;Thời lượng bản ghi&#x27;)
+    show_plot(filename)
+
+print(&#x27;Đã tìm thấy ZIP, nhãn ECG và metadata EEG.&#x27;)</pre></details></article><article><button onclick="copy(this)">Sao chép mã</button><h2>2 · ECG — Đối chiếu nhãn, kiểm tra từng bản ghi và xem 4 nhóm</h2><details><summary>Xem mã Python</summary><pre>#@title 2 · ECG — Đối chiếu nhãn, kiểm tra từng bản ghi và xem 4 nhóm
+ecg_manifest = None
+labels = pd.read_csv(ECG/&#x27;REFERENCE-v3.csv&#x27;, header=None,
+                     names=[&#x27;record_id&#x27;,&#x27;label&#x27;], dtype=str)
+labels = labels.apply(lambda s: s.str.strip())
+names = {&#x27;N&#x27;:&#x27;Normal&#x27;, &#x27;A&#x27;:&#x27;AF&#x27;, &#x27;O&#x27;:&#x27;Other&#x27;, &#x27;~&#x27;:&#x27;Noisy&#x27;}
+colors = [&#x27;#009688&#x27;,&#x27;#d63945&#x27;,&#x27;#ed9212&#x27;,&#x27;#64748b&#x27;]
+assert labels.record_id.is_unique and labels.record_id.notna().all(), &#x27;Lỗi ID ECG&#x27;
+assert labels.label.isin(names).all(), &#x27;Kiểm tra nhãn ECG&#x27;
+labels[&#x27;class_name&#x27;] = labels.label.map(names)
+
+archive = shutil.copyfile(ECG/&#x27;training2017.zip&#x27;, TEMP/&#x27;training2017.zip&#x27;)
+with zipfile.ZipFile(archive) as z:
+    bad = z.testzip()
+    if bad:
+        raise ValueError(f&#x27;ZIP lỗi ở {bad}&#x27;)
+    def index(ext):
+        files = [n for n in z.namelist() if n.endswith(ext)]
+        paths = {Path(n).stem: TEMP/n for n in files}
+        assert len(paths)==len(files), f&#x27;Trùng ID {ext}&#x27;
+        ids = set(labels.record_id)
+        print(ext, len(paths), &#x27;• Thiếu&#x27;, len(ids-set(paths)), &#x27;• Dư&#x27;, len(set(paths)-ids))
+        assert set(paths)==ids, f&#x27;ID {ext} và nhãn không khớp&#x27;
+        return paths
+    mats, headers = index(&#x27;.mat&#x27;), index(&#x27;.hea&#x27;)
+    z.extractall(TEMP)
+
+def read_ecg(key):
+    with headers[key].open() as f:
+        h = f.readline().split()
+    fs, n = float(h[2]), int(h[3])
+    x = loadmat(mats[key])[&#x27;val&#x27;]
+    if h[0]!=key or int(h[1])!=1 or x.shape!=(1,n) or n&lt;=0 or not 0&lt;fs&lt;np.inf:
+        raise ValueError(&#x27;Sai header, kích thước hoặc tần số&#x27;)
+    if not np.isfinite(x).all():
+        raise ValueError(&#x27;NaN hoặc Inf&#x27;)
+    return dict(record_id=key, fs=fs, n_channels=1, n_samples=n, duration_sec=n/fs,
+                min_raw=float(x.min()), max_raw=float(x.max()), mean_raw=x.mean(),
+                std_raw=x.std(), flatline=bool(x.std()==0),
+                signal_hash=hashlib.sha256(x.tobytes()).hexdigest())
+
+e = audit(mats, read_ecg, &#x27;ecg&#x27;).merge(labels, on=&#x27;record_id&#x27;, validate=&#x27;one_to_one&#x27;)
+e.to_csv(META/&#x27;ecg_manifest.csv&#x27;, index=False)
+dup = e[e.signal_hash.duplicated(False)].sort_values(&#x27;signal_hash&#x27;)
+save_table(dup, &#x27;ecg_duplicates&#x27;)
+if len(dup):
+    display(dup[[&#x27;record_id&#x27;,&#x27;label&#x27;,&#x27;signal_hash&#x27;]].head(10))
+summary = e.groupby([&#x27;label&#x27;,&#x27;class_name&#x27;]).duration_sec.agg([&#x27;count&#x27;,&#x27;mean&#x27;,&#x27;min&#x27;,&#x27;max&#x27;])
+summary[&#x27;percent&#x27;] = summary[&#x27;count&#x27;]*100/len(e)
+save_table(summary.reset_index(), &#x27;ecg_summary&#x27;)
+display(summary.round(2))
+print(&#x27;Hz&#x27;, e.fs.value_counts().to_dict(), &#x27;• Flatline&#x27;, e.flatline.sum(),
+      &#x27;• Bản ghi trong nhóm trùng&#x27;,len(dup))
+distribution(e,&#x27;label&#x27;,names,colors,&#x27;01_ECG_Dataset_Distribution&#x27;)
+fig, axes = plt.subplots(4,1,figsize=(14,8))
+for ax, (label, title), color in zip(axes,names.items(),colors):
+    group = e[e.label==label]
+    if group.empty:
+        ax.set_title(title+&#x27; • Không có mẫu đọc được&#x27;)
+        continue
+    row = group.sample(1,random_state=RANDOM_STATE).iloc[0]
+    x = loadmat(mats[row.record_id])[&#x27;val&#x27;][0,:int(10*row.fs)]
+    ax.plot(np.arange(len(x))/row.fs,x,color=color,lw=0.9)
+    ax.set(title=f&#x27;{title} • {row.record_id}&#x27;,ylabel=&#x27;Mã ADC&#x27;,xlabel=&#x27;Giây&#x27;)
+show_plot(&#x27;02_ECG_Class_Waveforms&#x27;)
+ecg_manifest = e</pre></details></article><article><button onclick="copy(this)">Sao chép mã</button><h2>3 · EEG — Đối chiếu người tham gia, kiểm tra tín hiệu và xem 19 kênh</h2><details><summary>Xem mã Python</summary><pre>#@title 3 · EEG — Đối chiếu người tham gia, kiểm tra tín hiệu và xem 19 kênh
+eeg_manifest = None
+people = pd.read_csv(EEG/&#x27;participants.tsv&#x27;, sep=&#x27;\t&#x27;)
+for col in [&#x27;participant_id&#x27;,&#x27;Group&#x27;]:
+    people[col] = people[col].str.strip()
+groups = {&#x27;A&#x27;:&#x27;Alzheimer&#x27;, &#x27;C&#x27;:&#x27;Control&#x27;, &#x27;F&#x27;:&#x27;FTD&#x27;}
+assert people.participant_id.is_unique and people.participant_id.notna().all(), &#x27;Lỗi ID EEG&#x27;
+assert people.Group.isin(groups).all(), &#x27;Kiểm tra nhóm EEG&#x27;
+files = sorted(EEG.rglob(&#x27;*.set&#x27;))
+paths = {p.name.split(&#x27;_&#x27;)[0]:p for p in files}
+ids = set(people.participant_id)
+print(&#x27;Thiếu file&#x27;, sorted(ids-set(paths)), &#x27;• Dư file&#x27;, sorted(set(paths)-ids))
+print(&#x27;Giá trị thiếu theo cột&#x27;,people.isna().sum().to_dict())
+assert len(files)==len(paths) and ids==set(paths), &#x27;Kiểm tra file thiếu, dư hoặc trùng ID&#x27;
+channels = &#x27;Fp1 Fp2 F3 F4 C3 C4 P3 P4 O1 O2 F7 F8 T3 T4 T5 T6 Fz Cz Pz&#x27;.split()
+
+def read_eeg(key):
+    with mne.io.read_raw_eeglab(paths[key], preload=True, verbose=False) as raw:
+        x = raw.get_data()
+        fs, n = float(raw.info[&#x27;sfreq&#x27;]), raw.n_times
+        if not 0&lt;fs&lt;np.inf or n&lt;=0 or not np.isfinite(x).all():
+            raise ValueError(&#x27;Tín hiệu hoặc tần số không hợp lệ&#x27;)
+        std = x.std(axis=1)
+        return dict(participant_id=key, filename=paths[key].name, fs=fs,
+                    n_channels=len(raw.ch_names), n_samples=n, duration_sec=n/fs,
+                    channel_match=set(raw.ch_names)==set(channels),
+                    channel_order_match=raw.ch_names==channels,
+                    flat_channels=int((std==0).sum()), mean_std_uv=std.mean()*1e6,
+                    signal_hash=hashlib.sha256(x.tobytes()).hexdigest())
+
+g = audit(paths,read_eeg,&#x27;eeg&#x27;).merge(people,on=&#x27;participant_id&#x27;,validate=&#x27;one_to_one&#x27;)
+g.to_csv(META/&#x27;eeg_manifest.csv&#x27;,index=False)
+summary = g.groupby(&#x27;Group&#x27;).duration_sec.agg([&#x27;count&#x27;,&#x27;mean&#x27;,&#x27;min&#x27;,&#x27;max&#x27;])
+summary[&#x27;mean_std_uv&#x27;] = g.groupby(&#x27;Group&#x27;).mean_std_uv.mean()
+save_table(summary.reset_index(),&#x27;eeg_summary&#x27;)
+display(summary.round(2))
+print(&#x27;Hz&#x27;,g.fs.value_counts().to_dict(),&#x27;• Số kênh&#x27;,g.n_channels.value_counts().to_dict())
+issues = g[(~g.channel_match) | (~g.channel_order_match) | (g.flat_channels&gt;0)
+           | g.signal_hash.duplicated(False) | (g.fs!=500) | (g.n_channels!=19)]
+if len(issues):
+    display(issues[[&#x27;participant_id&#x27;,&#x27;fs&#x27;,&#x27;n_channels&#x27;,&#x27;flat_channels&#x27;,&#x27;channel_match&#x27;,&#x27;channel_order_match&#x27;]])
+distribution(g,&#x27;Group&#x27;,groups,[&#x27;#d63945&#x27;,&#x27;#009688&#x27;,&#x27;#7856bb&#x27;],&#x27;03_EEG_Dataset_Distribution&#x27;)
+
+key = &#x27;sub-002&#x27; if &#x27;sub-002&#x27; in set(g.participant_id) else g.participant_id.iloc[0]
+with mne.io.read_raw_eeglab(paths[key], preload=True, verbose=False) as raw:
+    fs = raw.info[&#x27;sfreq&#x27;]
+    x = raw.get_data(stop=min(raw.n_times,int(10*fs))) * 1e6
+    offsets = np.arange(len(x))[::-1]*100
+    fig, ax = plt.subplots(figsize=(14,9))
+    ax.plot(np.arange(x.shape[1])/fs, x.T+offsets, color=&#x27;#6940bd&#x27;, lw=0.65)
+    ax.set_yticks(offsets,raw.ch_names)
+    ax.set(title=f&#x27;{key} • Khoảng cách giữa hai đường nền 100 µV&#x27;,xlabel=&#x27;Giây&#x27;)
+    ax.grid(alpha=0.2)
+    show_plot(&#x27;04_EEG_Multichannel&#x27;)
+eeg_manifest = g</pre></details></article><article><button onclick="copy(this)">Sao chép mã</button><h2>4 · Tổng kết GD12.8–12.9 — Kiểm tra trước khi chia tập</h2><details><summary>Xem mã Python</summary><pre>#@title 4 · Tổng kết GD12.8–12.9 — Kiểm tra trước khi chia tập
+assert ecg_manifest is not None and eeg_manifest is not None, &#x27;Chạy xong cả ECG và EEG trước&#x27;
+e, g = ecg_manifest, eeg_manifest
+checks = []
+def check(name, actual, expected):
+    status = &#x27;PASS&#x27; if actual==expected else &#x27;REVIEW&#x27;
+    checks.append([name,str(actual),str(expected),status])
+
+for name, df, total, rate, nchan, col, expected in [
+    (&#x27;ECG&#x27;, e, 8528, 300, 1, &#x27;label&#x27;, {&#x27;N&#x27;:5076,&#x27;A&#x27;:758,&#x27;O&#x27;:2415,&#x27;~&#x27;:279}),
+    (&#x27;EEG&#x27;, g, 88, 500, 19, &#x27;Group&#x27;, {&#x27;A&#x27;:36,&#x27;C&#x27;:29,&#x27;F&#x27;:23})]:
+    check(name+&#x27; • Đọc thành công&#x27;,len(df),total)
+    check(name+&#x27; • Lỗi đọc&#x27;,len(pd.read_csv(OUT/(name.lower()+&#x27;_errors.csv&#x27;))),0)
+    check(name+&#x27; • Phân bố nhãn&#x27;,df[col].value_counts().to_dict(),expected)
+    check(name+&#x27; • Tần số (Hz)&#x27;,sorted(df.fs.unique().tolist()),[float(rate)])
+    check(name+&#x27; • Số kênh&#x27;,sorted(df.n_channels.unique().tolist()),[nchan])
+    check(name+&#x27; • Bản trùng sau bản đầu&#x27;,int(df.signal_hash.duplicated().sum()),0)
+check(&#x27;ECG • Tín hiệu phẳng&#x27;,int(e.flatline.sum()),0)
+check(&#x27;EEG • Kênh phẳng&#x27;,int(g.flat_channels.sum()),0)
+check(&#x27;EEG • Khác bộ điện cực&#x27;,int((~g.channel_match).sum()),0)
+check(&#x27;EEG • Khác thứ tự điện cực&#x27;,int((~g.channel_order_match).sum()),0)
+report = pd.DataFrame(checks, columns=[&#x27;Kiểm tra&#x27;,&#x27;Thực tế&#x27;,&#x27;Dự kiến&#x27;,&#x27;Trạng thái&#x27;])
+save_table(report,&#x27;dataset_validation&#x27;)
+display(report.style.apply(lambda s: [&#x27;background-color: #126353; color:white&#x27; if v==&#x27;PASS&#x27;
+    else &#x27;background-color: #a75008; color:white&#x27; for v in s],subset=[&#x27;Trạng thái&#x27;]))
+print(report[&#x27;Trạng thái&#x27;].value_counts().to_dict())
+print(&#x27;Kết quả trên Drive&#x27;, OUT)
+print(&#x27;Dừng để review. Chưa chia tập hoặc huấn luyện.&#x27;)</pre></details></article>

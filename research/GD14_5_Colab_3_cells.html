@@ -1,0 +1,463 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BioSignal DSP • GD14.5</title>
+<style>body{background:#f0f5fa;font:16px/1.6 Segoe UI,Arial;color:#17304b;margin:0}main{max-width:950px;margin:32px auto;padding:0 16px}header{background:#122940;color:white;padding:26px;border-radius:16px}small{letter-spacing:2px;color:#6ce0cf}h1,h2{line-height:1.25;margin:10px 0}h2{font-size:20px}article{background:white;border-radius:14px;padding:20px 24px;margin:16px 0;border:1px solid #d6e0eb}button{float:right;margin:0 0 12px 14px;border:none;border-radius:8px;color:white;background:#007769;padding:12px;font-weight:600;cursor:pointer}summary{cursor:pointer;font-weight:600;color:#007769}pre{overflow:auto;font:14px/1.5 Consolas,monospace;max-height:450px;background:#13283f;color:white;padding:16px}aside{border-left:4px solid #f8b33f;padding:8px 16px;background:#fff9ef}</style>
+<script>async function copy(b){const p=b.parentNode.querySelector('pre');try{await navigator.clipboard.writeText(p.textContent);b.textContent='Đã sao chép ✓'}catch{p.parentNode.open=true;window.getSelection().selectAllChildren(p);b.textContent='Nhấn Ctrl + C'}}</script>
+<main><header><small>BIOSIGNAL DSP / GD14.5 / 7592f7489416</small><h1>Kiểm tra đỉnh R và khoảng RR ngắn</h1>Thêm ba ô mã sau Cell 22. Chạy theo thứ tự trên CPU. Cell 23 tự nạp lại hàm GD14, kết nối Drive nếu cần và kiểm tra phiên bản bc0cf949da76.</header>
+<p>V1 được giữ nguyên. V2 là phương án thử nghiệm. Tất cả hình và so sánh theo nhãn dùng tập train. Nếu Colab ngắt kết nối, chạy lại từ Cell 23. Tiến độ được lưu theo lô 250 bản ghi.</p><article><button onclick="copy(this)">Sao chép Cell 23</button><h2>23 · GD14.5 | Khóa V1 và khảo sát RR ngắn, SQI trên train</h2><p>Đối chiếu ID, nhãn, fold và tệp V1. So sánh theo lớp số bản ghi có ít nhất một RR dưới 300 ms và số bản ghi SQI dưới 0,8.</p><details><summary>Xem mã</summary><pre>#@title 23 · GD14.5 | Khóa V1 và khảo sát RR ngắn, SQI trên train
+from pathlib import Path
+import io, re, json, hashlib, zipfile, shutil, platform
+import numpy as np, scipy, pandas as pd
+from scipy import signal as sp
+from scipy.io import loadmat
+from tqdm.auto import tqdm
+from IPython.display import display
+import matplotlib.pyplot as plt
+
+ROOT = Path(&#x27;/content/drive/MyDrive/BioSignal_DSP&#x27;)
+if not ROOT.is_dir():
+    from google.colab import drive
+    drive.mount(&#x27;/content/drive&#x27;)
+VERSION = &#x27;7592f7489416&#x27;
+D14 = ROOT/&#x27;01_Datasets&#x27;
+M14 = D14/&#x27;metadata&#x27;
+S14 = M14/&#x27;splits&#x27;/VERSION
+def check(condition, why):
+    if not condition:
+        raise ValueError(why)
+def digest(b):
+    return hashlib.sha256(b).hexdigest()
+def read14(p):
+    return json.loads(p.read_text(encoding=&#x27;utf8&#x27;))
+def write14(path,data):
+    tmp = path.with_suffix(path.suffix+&#x27;.part&#x27;)
+    tmp.write_bytes(data)
+    tmp.replace(path)
+def csv14(df,path):
+    write14(path,df.to_csv(index=False,float_format=&#x27;%.17g&#x27;).encode(&#x27;utf-8-sig&#x27;))
+def json14(obj,path):
+    write14(path,json.dumps(obj,indent=2,ensure_ascii=False,allow_nan=False).encode())
+
+TAG_V1 = &#x27;bc0cf949da76&#x27;
+V1DIR = ROOT/&#x27;03_Features/ECG&#x27;/VERSION/TAG_V1
+V1REPORT = ROOT/&#x27;05_Results/GD14&#x27;/VERSION/TAG_V1
+old145 = read14(V1REPORT/&#x27;summary.json&#x27;)
+check(old145[&#x27;status&#x27;]==&#x27;COMPLETE&#x27; and old145[&#x27;tag&#x27;]==TAG_V1,&#x27;GD14 chưa hoàn tất&#x27;)
+for name in [&#x27;ecg_features.csv&#x27;,&#x27;ecg_index.csv&#x27;,&#x27;ecg_feature_schema.json&#x27;]:
+    check(digest((V1DIR/name).read_bytes())==old145[&#x27;sha256&#x27;][name],f&#x27;V1 thay đổi: {name}&#x27;)
+schema145 = read14(V1DIR/&#x27;ecg_feature_schema.json&#x27;)
+cols145 = schema145[&#x27;columns&#x27;]
+v1 = pd.read_csv(V1DIR/&#x27;ecg_features.csv&#x27;,float_precision=&#x27;round_trip&#x27;).set_index(&#x27;record_id&#x27;)
+check(list(v1)==cols145 and len(cols145)==23 and v1.index.is_unique,&#x27;Cột V1 không khớp&#x27;)
+parts14 = {n:(S14/n).read_bytes().decode() for n in [&#x27;ecg_splits.csv&#x27;,&#x27;ecg_splits.json&#x27;,
+    &#x27;eeg_splits.csv&#x27;,&#x27;eeg_splits.json&#x27;,&#x27;ecg_duplicate_review.csv&#x27;,&#x27;eeg_duration_review.csv&#x27;,&#x27;gd12_summary.json&#x27;]}
+check(digest(json.dumps(parts14,sort_keys=True).encode())[:12]==VERSION,&#x27;Phân tập GD12 thay đổi&#x27;)
+check(digest((M14/&#x27;ecg_manifest.csv&#x27;).read_bytes())==read14(S14/&#x27;gd12_summary.json&#x27;)[&#x27;input_hashes&#x27;][&#x27;ecg&#x27;],
+      &#x27;Sai manifest ECG&#x27;)
+# Nếu có nhiều lần chạy, điền đúng tên thư mục sau 7592f7489416 vào SOURCE13.
+SOURCE13 = schema145[&#x27;source13&#x27;]
+base13 = ROOT/&#x27;05_Results/GD13&#x27;/VERSION
+runs13 = [p.parent for p in base13.glob(&#x27;*/summary.json&#x27;) if read14(p).get(&#x27;status&#x27;)==&#x27;COMPLETE&#x27;]
+if not SOURCE13 and len(runs13)!=1:
+    raise ValueError(f&#x27;Điền SOURCE13 rồi chạy lại. Các lần COMPLETE: {[p.name for p in runs13]}&#x27;)
+prev14 = base13/SOURCE13 if SOURCE13 else runs13[0]
+check(prev14 in runs13,&#x27;GD13 chưa hoàn tất&#x27;)
+config14 = read14(prev14/&#x27;config.json&#x27;)
+check(digest(json.dumps(config14,sort_keys=True).encode())[:10]==prev14.name and
+      config14[&#x27;split&#x27;]==VERSION and config14[&#x27;revision&#x27;]==&#x27;gd13.1&#x27; and config14[&#x27;ecg_hz&#x27;]==[.5,40]
+      and config14[&#x27;order&#x27;]==4 and config14[&#x27;tolerance_ms&#x27;]==80,&#x27;Cấu hình GD13 không khớp&#x27;)
+q14 = pd.read_csv(prev14/&#x27;ecg_quality.csv&#x27;)
+E = pd.read_csv(S14/&#x27;ecg_splits.csv&#x27;).merge(pd.read_csv(M14/&#x27;ecg_manifest.csv&#x27;),
+    on=[&#x27;record_id&#x27;,&#x27;label&#x27;],validate=&#x27;one_to_one&#x27;)
+E = E.merge(q14[[&#x27;record_id&#x27;,&#x27;split&#x27;,&#x27;sqi&#x27;,&#x27;n_pt&#x27;,&#x27;n_threshold&#x27;,&#x27;polarity&#x27;,&#x27;review&#x27;]],
+            on=[&#x27;record_id&#x27;,&#x27;split&#x27;],validate=&#x27;one_to_one&#x27;).sort_values(&#x27;record_id&#x27;).reset_index(drop=True)
+check(len(E)==8526 and E.signal_hash.is_unique and E.sqi.between(0,1).all()
+      and E.split.value_counts().to_dict()=={&#x27;train&#x27;:6820,&#x27;test&#x27;:1706}
+      and E.cv_fold.eq(0).equals(E.split.eq(&#x27;test&#x27;)),&#x27;ID, hash, fold hoặc SQI sai&#x27;)
+T14 = E[E.split.eq(&#x27;train&#x27;)].copy()
+LABELS = [&#x27;N&#x27;,&#x27;A&#x27;,&#x27;O&#x27;,&#x27;~&#x27;]
+COLORS = [&#x27;#007d72&#x27;,&#x27;#cc414b&#x27;,&#x27;#d67d08&#x27;,&#x27;#586782&#x27;]
+
+check(v1.index.tolist()==E.record_id.tolist() and
+      digest((prev14/&#x27;ecg_quality.csv&#x27;).read_bytes())==schema145[&#x27;quality_sha256&#x27;],&#x27;Sai nguồn GD13 hoặc ID V1&#x27;)
+check(pd.read_csv(V1DIR/&#x27;ecg_index.csv&#x27;).equals(E[[&#x27;record_id&#x27;,&#x27;label&#x27;,&#x27;split&#x27;,&#x27;cv_fold&#x27;]]),&#x27;Phân tập lệch V1&#x27;)
+# Các ngưỡng khảo sát cố định. Tăng revision nếu sửa logic ngoài các thông số này.
+rule145 = dict(revision=&#x27;gd14.5.1&#x27;,short_ms=300,rr_tol=.15,local_mad_max=.12,
+               min_context=5,min_templates=5,min_sqi=.8,match_ms=80,
+               weak_corr=.55,neighbor_corr=.8,max_slope_ratio=.75,
+               window_ms=[-80,100],min_peaks_after=6)
+meta145 = dict(rule=rule145,split=VERSION,source_v1=TAG_V1,sha_v1=old145[&#x27;sha256&#x27;],
+               numpy=np.__version__,pandas=pd.__version__,scipy=scipy.__version__)
+tag145 = digest(json.dumps(meta145,sort_keys=True).encode())[:12]
+R145 = ROOT/&#x27;05_Results/GD14_5&#x27;/VERSION/tag145
+F145 = ROOT/&#x27;03_Features/ECG_V2&#x27;/VERSION/tag145
+C145 = R145/&#x27;checkpoints&#x27;
+for folder in [C145,F145]:
+    folder.mkdir(parents=True,exist_ok=True)
+json14(meta145,R145/&#x27;config.json&#x27;)
+def fig145(name):
+    plt.tight_layout()
+    plt.savefig(R145/(name+&#x27;.png&#x27;),dpi=180,bbox_inches=&#x27;tight&#x27;)
+    plt.show()
+    plt.close()
+
+def overview145(x):
+    t = T14[[&#x27;record_id&#x27;,&#x27;label&#x27;,&#x27;sqi&#x27;]].join(x,on=&#x27;record_id&#x27;)
+    return t.assign(short=t.bpm_max&gt;200,low=t.sqi&lt;.8).groupby(&#x27;label&#x27;).agg(
+        n=(&#x27;record_id&#x27;,&#x27;size&#x27;),sqi_median=(&#x27;sqi&#x27;,&#x27;median&#x27;),low_sqi=(&#x27;low&#x27;,&#x27;sum&#x27;),
+        low_pct=(&#x27;low&#x27;,lambda a:100*a.mean()),short_rr=(&#x27;short&#x27;,&#x27;sum&#x27;),
+        short_pct=(&#x27;short&#x27;,lambda a:100*a.mean()),rmssd=(&#x27;rmssd_ms&#x27;,&#x27;median&#x27;),
+        prr50=(&#x27;prr50_pct&#x27;,&#x27;median&#x27;)).reindex(LABELS)
+before145 = overview145(v1)
+check(before145.low_sqi.sum()==1600 and before145.short_rr.sum()==1229,&#x27;Khác số liệu GD14, kiểm tra V1&#x27;)
+display(before145.round(3))
+csv14(before145.reset_index(),R145/&#x27;train_v1.csv&#x27;)
+print(&#x27;Chỉ thống kê train • RR &lt; 300 ms tương đương BPM tức thời &gt; 200. Đây là cờ xem xét.&#x27;)
+print(&#x27;V1:&#x27;,TAG_V1,&#x27;• V2 thử nghiệm:&#x27;,tag145)
+def band(x,fs,edges,order=4):
+    sos = sp.butter(order,edges,btype=&#x27;bandpass&#x27;,fs=fs,output=&#x27;sos&#x27;)
+    y = sp.sosfiltfilt(sos,x,axis=-1)
+    check(np.isfinite(y).all(),&#x27;Lọc trả NaN/Inf&#x27;)
+    return y
+
+
+# Đọc đúng cặp MAT/HEA trong ZIP, không giải nén hàng nghìn tệp lên Drive.
+def ecg_input(z,row):
+    k = row.record_id
+    lines = [s.split() for s in z.read(hea[k]).decode().splitlines() if s.strip() and not s.startswith(&#x27;#&#x27;)]
+    h,lead = lines[:2]
+    x = loadmat(io.BytesIO(z.read(mat[k])))[&#x27;val&#x27;]
+    fs = int(h[2])
+    check(h[0]==k and h[1]==&#x27;1&#x27; and fs==row.fs==300 and x.shape==(1,int(h[3]))
+          and x.size==row.n_samples and digest(x.tobytes())==row.signal_hash,&#x27;MAT/HEA lệch GD12&#x27;)
+    a = re.fullmatch(r&#x27;([0-9.]+)(?:\((-?\d+)\))?(?:/mV)?&#x27;,lead[2])
+    check(lead[0]==k+&#x27;.mat&#x27; and a and float(a[1])&gt;0,&#x27;Kiểm tra gain và đơn vị mV&#x27;)
+    return (x[0].astype(float)-int(a[2] or lead[4]))/float(a[1]),fs
+
+# Lab 6: Pan–Tompkins giản lược và ngưỡng theo phân vị 99,5.
+def r_detectors(y,fs):
+    v = y-np.median(y)
+    sign = -1 if abs(np.percentile(v,0.5))&gt;np.percentile(v,99.5) else 1
+    v = sign*v
+    b = band(v,fs,[5,15],2)
+    w,d,r = int(.15*fs),int(.25*fs),int(.08*fs)
+    mwi = np.convolve(np.diff(b,prepend=b[0])**2,np.ones(w)/w,&#x27;same&#x27;)
+    c = np.minimum(mwi,np.percentile(mwi,98))
+    peaks = []
+    for p in sp.find_peaks(mwi,height=c.mean()+.2*c.std(),distance=d)[0]:
+        lo = max(0,p-r)
+        j = lo+np.argmax(b[lo:p+r])
+        if not peaks or j-peaks[-1]&gt;=d:
+            peaks.append(j)
+    alt = sp.find_peaks(v,height=.45*np.percentile(v,99.5),distance=int(.4*fs))[0]
+    return np.array(peaks,dtype=int),alt,sign
+
+def agreement(a,b,tol):
+    i=j=m=0
+    while i&lt;len(a) and j&lt;len(b):
+        if abs(a[i]-b[j])&lt;=tol:
+            m+=1
+            i+=1
+            j+=1
+        elif a[i]&lt;b[j]:
+            i+=1
+        else:
+            j+=1
+    return 2*m/(len(a)+len(b)) if len(a)+len(b) else 0.
+
+
+def zip_index(z,ext):
+    names = [n for n in z.namelist() if n.endswith(ext)]
+    idx = {Path(n).stem:n for n in names}
+    check(len(idx)==len(names) and set(E.record_id)&lt;=set(idx),&#x27;ZIP thiếu hoặc trùng &#x27;+ext)
+    return idx
+
+
+archive14 = Path(&#x27;/content&#x27;)/(&#x27;gd145_&#x27;+VERSION+&#x27;.zip&#x27;)
+shutil.copyfile(D14/&#x27;ECG/PhysioNet_2017/training2017.zip&#x27;,archive14)
+def prepare14(z,row):
+    x,fs = ecg_input(z,row)
+    y = band(x,fs,config14[&#x27;ecg_hz&#x27;],config14[&#x27;order&#x27;])
+    p,q,s = r_detectors(y,fs)
+    score = agreement(p,q,round(fs*config14[&#x27;tolerance_ms&#x27;]/1000))
+    check((len(p),len(q),s)==(row.n_pt,row.n_threshold,row.polarity)
+          and abs(score-row.sqi)&lt;1e-9, &#x27;Sai khác bộ dò GD13: &#x27;+row.record_id)
+    return y,p,q,s,fs
+
+
+with zipfile.ZipFile(archive14) as z:
+    mat,hea = zip_index(z,&#x27;.mat&#x27;),zip_index(z,&#x27;.hea&#x27;)
+def rr14(peaks,fs):
+    p = np.asarray(peaks,dtype=np.int64)
+    check(fs&gt;0 and p.ndim==1 and np.all(np.diff(p)&gt;0),&#x27;Đỉnh phải tăng nghiêm ngặt&#x27;)
+    rr = np.diff(p)*1000./fs
+    bpm = 60000./rr
+    d = np.diff(rr)
+    nan = float(&#x27;nan&#x27;)
+    enough = len(rr)&gt;=5
+    sd = rr.std(ddof=1) if enough else nan
+    return dict(rr_mean_ms=rr.mean() if rr.size else nan,
+        rr_median_ms=np.median(rr) if rr.size else nan,
+        bpm_mean=60000/rr.mean() if rr.size else nan,
+        bpm_min=bpm.min() if rr.size else nan,bpm_max=bpm.max() if rr.size else nan,
+        bpm_std=bpm.std(ddof=0) if enough else nan,
+        sdrr_ms=sd,rmssd_ms=np.sqrt(np.mean(d**2)) if enough else nan,
+        cvrr_pct=100*sd/rr.mean() if enough else nan,
+        prr50_pct=100*np.mean(np.abs(d)&gt;50) if enough else nan)
+
+
+def shape14(y,p,sign,fs):
+    # SD1, SD2 là độ lệch chuẩn trên hai trục xoay 45 độ của cặp RR liên tiếp.
+    rr = np.diff(p)*1000./fs
+    sd1 = sd2 = ratio = np.nan
+    if len(rr)&gt;=5:
+        sd1 = np.std(np.diff(rr)/np.sqrt(2),ddof=1)
+        sd2 = np.std((rr[1:]+rr[:-1])/np.sqrt(2),ddof=1)
+        if sd2&gt;1e-9:
+            ratio = sd1/sd2
+    # Nhịp đủ cửa sổ [-100, +150) ms. Trừ trung vị từng đoạn, căn theo R.
+    left,right = round(fs*.1),round(fs*.15)
+    valid = p[(p&gt;=left)&amp;(p+right&lt;=len(y))]
+    amp = spread = ptp = corr = np.nan
+    if valid.size&gt;=3:
+        beats = sign*y[valid[:,None]+np.arange(-left,right)]
+        beats = beats-np.median(beats,axis=1,keepdims=True)
+        a = beats[:,left]
+        amp = np.median(a)
+        spread = np.median(abs(a-amp))
+        ptp = np.median(np.ptp(beats,axis=1))
+        template = np.median(beats,axis=0)
+        template -= template.mean()
+        beats -= beats.mean(axis=1,keepdims=True)
+        denom = np.linalg.norm(beats,axis=1)*np.linalg.norm(template)
+        ok = denom&gt;1e-12
+        if ok.sum()&gt;=3:
+            corr = np.median(np.clip((beats[ok]@template)/denom[ok],-1,1))
+    return dict(sd1_ms=sd1,sd2_ms=sd2,sd1_sd2=ratio,r_median_mv=amp,
+                r_mad_mv=spread,beat_ptp_mv=ptp,template_corr=corr),int(valid.size)
+
+def spectrum14(y,fs):
+    # Welch của dạng sóng ECG, không phải PSD của chuỗi RR.
+    w = round(4*fs)
+    check(len(y)&gt;=w,&#x27;Cần ít nhất 4 giây&#x27;)
+    f,ps = sp.welch(y,fs=fs,window=&#x27;hann&#x27;,nperseg=w,noverlap=w//2,scaling=&#x27;density&#x27;)
+    mask = (f&gt;=.5)&amp;(f&lt;=40)
+    f,ps = f[mask],ps[mask]
+    total = ps.sum()
+    weights = ps/total if total&gt;0 else np.full_like(ps,np.nan)
+    pos = weights[weights&gt;0]
+    entropy = -np.sum(pos*np.log2(pos))/np.log2(len(ps)) if pos.size else np.nan
+    return dict(power_mv2=total*fs/w,rel_05_5=weights[f&lt;5].sum(),
+                rel_5_15=weights[(f&gt;=5)&amp;(f&lt;15)].sum(),rel_15_40=weights[f&gt;=15].sum(),
+                centroid_hz=np.sum(f*weights),spectral_entropy=entropy)
+
+def extract14(y,p,sign,fs):
+    morph,n = shape14(y,p,sign,fs)
+    return {**rr14(p,fs),**morph,**spectrum14(y,fs)},n
+
+
+print(&#x27;Đã nạp lại các hàm GD14 và ZIP. Tiếp tục Cell 24.&#x27;)</pre></details></article><article><button onclick="copy(this)">Sao chép Cell 24</button><h2>24 · Rà soát từng bản ghi | Tạo nhánh V2 có nhật ký, giữ nguyên V1</h2><p>Giữ mọi đỉnh nếu không đủ bằng chứng. Một ứng viên chỉ được bỏ thử khi hai khoảng ghép lại gần RR điển hình, hình thái yếu, hai đỉnh bên cạnh được xác nhận và bộ dò ngưỡng không xác nhận điểm giữa. Đọc lý do ở bảng sự kiện.</p><details><summary>Xem mã</summary><pre>#@title 24 · Rà soát từng bản ghi | Tạo nhánh V2 có nhật ký, giữ nguyên V1
+# Chỉ xét điểm giữa hai RR có ít nhất một RR ngắn.
+# Không truyền nhãn, fold hoặc thông tin của người khác vào hàm này.
+def refine145(y,p,q,sign,fs,cfg):
+    rr = np.diff(p)*1000./fs
+    short = rr&lt;cfg[&#x27;short_ms&#x27;]
+    if not short.any():
+        return p.copy(),[]
+    tol = round(fs*cfg[&#x27;match_ms&#x27;]/1000)
+    agreement_ok = agreement(p,q,tol)&gt;=cfg[&#x27;min_sqi&#x27;]
+    support = np.array([np.any(abs(q-j)&lt;=tol) for j in p])
+    lo,hi = [round(ms*fs/1000) for ms in cfg[&#x27;window_ms&#x27;]]
+    valid = (p+lo&gt;=0)&amp;(p+hi&lt;len(y))
+    ref = valid &amp; support &amp; ~np.r_[False,short] &amp; ~np.r_[short,False]
+    corr = np.full(len(p),np.nan)
+    slope = np.full(len(p),np.nan)
+    if ref.sum()&gt;=cfg[&#x27;min_templates&#x27;]:
+        b = sign*y[p[valid,None]+np.arange(lo,hi+1)]
+        b -= b.mean(axis=1,keepdims=True)
+        t = np.median(b[ref[valid]],axis=0)
+        t -= t.mean()
+        den = np.linalg.norm(t)*np.linalg.norm(b,axis=1)
+        corr[valid] = np.clip(np.divide(b@t,den,out=np.full(len(b),np.nan),where=den&gt;1e-12),-1,1)
+        peak_slope = np.max(abs(np.diff(b,axis=1)),axis=1)
+        typical = np.median(peak_slope[ref[valid]])
+        if typical&gt;1e-12:
+            slope[valid] = peak_slope/typical
+    events,proposed = [],[]
+    for j in np.flatnonzero(np.r_[short,False]|np.r_[False,short]):
+        interior = 0&lt;j&lt;len(p)-1
+        left = rr[j-1] if j else np.nan
+        right = rr[j] if j&lt;len(rr) else np.nan
+        neighbors = np.r_[rr[max(0,j-6):max(0,j-1)],rr[j+1:j+6]]
+        med = np.median(neighbors) if neighbors.size else np.nan
+        stable = (len(neighbors)&gt;=cfg[&#x27;min_context&#x27;] and
+                  np.median(abs(neighbors-med))&lt;=cfg[&#x27;local_mad_max&#x27;]*med)
+        timing = interior and stable and abs(left+right-med)&lt;=cfg[&#x27;rr_tol&#x27;]*med
+        weak = corr[j]&lt;cfg[&#x27;weak_corr&#x27;] and slope[j]&lt;cfg[&#x27;max_slope_ratio&#x27;]
+        strong = interior and min(corr[j-1],corr[j+1])&gt;=cfg[&#x27;neighbor_corr&#x27;] and np.isfinite(corr[[j-1,j+1]]).all()
+        if not interior:
+            reason = &#x27;edge&#x27;
+        elif not agreement_ok:
+            reason = &#x27;low_sqi&#x27;
+        elif not timing:
+            reason = &#x27;timing&#x27;
+        elif not (weak and strong):
+            reason = &#x27;morphology_or_insufficient&#x27;
+        elif support[j]:
+            reason = &#x27;detector_conflict&#x27;
+        elif not (support[j-1] and support[j+1]):
+            reason = &#x27;neighbors_unconfirmed&#x27;
+        else:
+            reason = &#x27;candidate&#x27;
+            proposed.append(j)
+        events.append(dict(i=int(j),sample=int(p[j]),time_s=p[j]/fs,left_ms=left,right_ms=right,
+                           local_ms=med,template_corr=corr[j],slope_ratio=slope[j],matched=bool(support[j]),
+                           reason=reason))
+    # Chặn thay đổi liên tiếp hoặc thay đổi làm còn quá ít nhịp.
+    accepted = [j for j in proposed if j-1 not in proposed and j+1 not in proposed]
+    if len(p)-len(accepted)&lt;cfg[&#x27;min_peaks_after&#x27;]:
+        accepted = []
+    for ev in events:
+        ev[&#x27;removed_v2&#x27;] = ev[&#x27;i&#x27;] in accepted
+        if ev[&#x27;reason&#x27;]==&#x27;candidate&#x27;:
+            ev[&#x27;reason&#x27;] = &#x27;removed_v2&#x27; if ev[&#x27;removed_v2&#x27;] else &#x27;guard&#x27;
+    return np.delete(p,accepted),events
+
+def inspect145(z,row):
+    y,p,q,s,fs = prepare14(z,row)
+    orig,_ = extract14(y,p,s,fs)
+    baseline = v1.loc[row.record_id]
+    check(np.allclose([orig[k] for k in cols145],baseline.to_numpy(float),rtol=1e-6,atol=1e-8,equal_nan=True),
+          &#x27;Không tái tạo được 23 cột V1 cho &#x27;+row.record_id)
+    r,events = refine145(y,p,q,s,fs,rule145)
+    values = baseline.to_dict()
+    if len(r)!=len(p):
+        changed,_ = extract14(y,r,s,fs)
+        for k in cols145[:17]:
+            values[k] = changed[k]
+    log = dict(record_id=row.record_id,n_v1=len(p),n_v2=len(r),
+               removed=len(p)-len(r),short_v1=int(np.sum(np.diff(p)*1000./fs&lt;300)),
+               short_v2=int(np.sum(np.diff(r)*1000./fs&lt;300)),
+               sqi_v1=row.sqi,sqi_v2=agreement(r,q,round(.08*fs)))
+    return values,log,events
+
+def run145():
+    values,logs,events = [],[],[]
+    with zipfile.ZipFile(archive14) as z:
+        for a in tqdm(range(0,len(E),250),desc=&#x27;V1 → V2&#x27;):
+            block = E.iloc[a:a+250]
+            path = C145/f&#x27;{a:05}.json&#x27;
+            if path.exists():
+                batch = read14(path)
+            else:
+                batch = []
+                for row in block.itertuples():
+                    try:
+                        v,log,ev = inspect145(z,row)
+                        batch.append(dict(values=v,log=log,events=ev))
+                    except Exception as ex:
+                        raise RuntimeError(f&#x27;{row.record_id}: {ex}&#x27;) from ex
+                # Lưu giá trị thiếu dưới dạng null trong JSON.
+                batch = json.loads(json.dumps(batch,default=float),parse_constant=lambda _:None)
+                json14(batch,path)
+            check([b[&#x27;log&#x27;][&#x27;record_id&#x27;] for b in batch]==list(block.record_id),&#x27;Checkpoint khác ID&#x27;)
+            for b in batch:
+                key = b[&#x27;log&#x27;][&#x27;record_id&#x27;]
+                values.append(dict(record_id=key,**b[&#x27;values&#x27;]))
+                logs.append(b[&#x27;log&#x27;])
+                events.extend(dict(record_id=key,**ev) for ev in b[&#x27;events&#x27;])
+    return (pd.DataFrame(values).set_index(&#x27;record_id&#x27;)[cols145].astype(float),
+            pd.DataFrame(logs).set_index(&#x27;record_id&#x27;),pd.DataFrame(events))
+
+v2 = None
+v2,audit145,events145 = run145()
+audit_train = T14[[&#x27;record_id&#x27;,&#x27;label&#x27;]].join(audit145,on=&#x27;record_id&#x27;)
+ev_train = events145.merge(T14[[&#x27;record_id&#x27;,&#x27;label&#x27;]],on=&#x27;record_id&#x27;,validate=&#x27;many_to_one&#x27;)
+csv14(events145,R145/&#x27;peak_events.csv&#x27;)
+csv14(audit145.reset_index(),R145/&#x27;record_audit.csv&#x27;)
+display(pd.crosstab(ev_train.reason,ev_train.label).reindex(columns=LABELS,fill_value=0))
+print(&#x27;Bảng trên đếm ứng viên đỉnh, không phải số bản ghi hoặc số lỗi đã xác nhận.&#x27;)
+def example145(key):
+    row = T14.set_index(&#x27;record_id&#x27;,drop=False).loc[key]
+    with zipfile.ZipFile(archive14) as z:
+        y,p,q,s,fs = prepare14(z,row)
+    r,ev = refine145(y,p,q,s,fs,rule145)
+    removed = np.setdiff1d(p,r)
+    center = removed[0] if len(removed) else p[1+np.argmin(np.diff(p))]
+    lo,hi = max(0,center-2*fs),min(len(y),center+2*fs)
+    fig,axes = plt.subplots(2,1,figsize=(13,6))
+    axes[0].plot(np.arange(lo,hi)/fs,y[lo:hi],color=&#x27;#718397&#x27;,lw=1)
+    for pts,marker,color,title in [(r,&#x27;o&#x27;,&#x27;#00766e&#x27;,&#x27;Giữ V2&#x27;),(q,&#x27;+&#x27;,&#x27;#e48a11&#x27;,&#x27;Bộ dò ngưỡng&#x27;),
+                                    (removed,&#x27;x&#x27;,&#x27;#cb2842&#x27;,&#x27;Bỏ thử ở V2&#x27;)]:
+        idx = pts[(pts&gt;=lo)&amp;(pts&lt;hi)]
+        if len(idx):
+            axes[0].scatter(idx/fs,y[idx],marker=marker,s=72,color=color,label=title)
+    axes[0].set(title=key+&#x27; • &#x27;+row.label,ylabel=&#x27;mV&#x27;,xlabel=&#x27;Giây&#x27;)
+    for pts,style,name in [(p,&#x27;o-&#x27;,&#x27;V1&#x27;),(r,&#x27;x--&#x27;,&#x27;V2&#x27;)]:
+        axes[1].plot(pts[1:]/fs,np.diff(pts)*1000/fs,style,label=name,lw=1)
+    axes[1].set(ylabel=&#x27;RR (ms)&#x27;,xlabel=&#x27;Giây&#x27;)
+    for ax in axes:
+        ax.legend()
+        ax.grid(alpha=.2)
+    fig145(&#x27;peaks_&#x27;+key)
+    display(pd.DataFrame(ev).round(3).head(12))
+
+example145(&#x27;A01615&#x27;)
+others = audit_train.loc[(audit_train.removed&gt;0)&amp;(audit_train.record_id!=&#x27;A01615&#x27;),&#x27;record_id&#x27;]
+if len(others):
+    example145(others.iloc[0])
+else:
+    print(&#x27;Không có ví dụ sửa thêm trong train. Không tự nới ngưỡng.&#x27;)</pre></details></article><article><button onclick="copy(this)">Sao chép Cell 25</button><h2>25 · Đối chiếu trên train, kiểm tra và xuất V2 | Dừng GD14.5</h2><p>Đối chiếu thay đổi trên train và xuất bảng V2 riêng vào 03_Features/ECG_V2. Báo cáo và nhật ký nằm trong 05_Results/GD14_5. Gửi lại ba bảng chính và hình minh họa để review.</p><details><summary>Xem mã</summary><pre>#@title 25 · Đối chiếu trên train, kiểm tra và xuất V2 | Dừng GD14.5
+check(v2 is not None and v2.index.equals(v1.index) and audit145.index.equals(v1.index),
+      &#x27;Chưa hoàn tất Cell 24 hoặc sai ID&#x27;)
+same145 = audit145.removed.eq(0)
+check((audit145.n_v1-audit145.n_v2).equals(audit145.removed) and
+      (audit145.short_v2&lt;=audit145.short_v1).all(),&#x27;Sai số đỉnh hoặc số RR ngắn&#x27;)
+logged = events145.groupby(&#x27;record_id&#x27;).removed_v2.sum().reindex(v1.index,fill_value=0)
+check((logged==audit145.removed).all(),&#x27;Nhật ký ứng viên không khớp&#x27;)
+check(v1.loc[same145].equals(v2.loc[same145]) and v1.iloc[:,17:].equals(v2.iloc[:,17:]),
+      &#x27;Thay đổi ngoài dự kiến ở bản ghi giữ nguyên hoặc phổ&#x27;)
+check(not np.isinf(v2.to_numpy()).any() and np.allclose((v2.bpm_mean*v2.rr_mean_ms).dropna(),60000),
+      &#x27;Lỗi đơn vị hoặc Inf&#x27;)
+check(not (v2.isna() &amp; v1.notna()).any().any(),&#x27;V2 tạo thêm giá trị thiếu. Dừng để kiểm tra.&#x27;)
+after145 = overview145(v2)
+impact = before145[[&#x27;n&#x27;,&#x27;short_rr&#x27;,&#x27;rmssd&#x27;,&#x27;prr50&#x27;]].join(
+    after145[[&#x27;short_rr&#x27;,&#x27;rmssd&#x27;,&#x27;prr50&#x27;]],lsuffix=&#x27;_v1&#x27;,rsuffix=&#x27;_v2&#x27;)
+impact[&#x27;changed_records&#x27;] = audit_train.groupby(&#x27;label&#x27;).removed.apply(lambda r:(r&gt;0).sum())
+impact[&#x27;removed_peaks&#x27;] = audit_train.groupby(&#x27;label&#x27;).removed.sum()
+impact[&#x27;changed_pct&#x27;] = 100*impact.changed_records/impact.n
+display(impact.round(3))
+csv14(impact.reset_index(),R145/&#x27;train_impact.csv&#x27;)
+ids = audit_train.loc[audit_train.removed&gt;0,&#x27;record_id&#x27;]
+delta = pd.DataFrame(index=ids)
+for key in [&#x27;bpm_max&#x27;,&#x27;rmssd_ms&#x27;,&#x27;prr50_pct&#x27;,&#x27;sdrr_ms&#x27;,&#x27;template_corr&#x27;]:
+    delta[key+&#x27;_v1&#x27;] = v1.loc[ids,key]
+    delta[key+&#x27;_v2&#x27;] = v2.loc[ids,key]
+csv14(delta.reset_index(),R145/&#x27;changed_train.csv&#x27;)
+if len(delta):
+    display(delta.head(8).round(3))
+fig,axes = plt.subplots(1,2,figsize=(12,4))
+for ax,key,title in zip(axes,[&#x27;short_pct&#x27;,&#x27;rmssd&#x27;],[&#x27;Bản ghi có RR &lt; 300 ms (%)&#x27;,&#x27;RMSSD trung vị (ms)&#x27;]):
+    for dx,frame,color,label in [(-.19,before145,&#x27;#70849d&#x27;,&#x27;V1&#x27;),(.19,after145,&#x27;#007c72&#x27;,&#x27;V2&#x27;)]:
+        ax.bar(np.arange(4)+dx,frame[key],width=.38,color=color,label=label)
+    ax.set_xticks(range(4),LABELS)
+    ax.set_title(title+&#x27; • train&#x27;)
+    ax.legend()
+fig145(&#x27;impact_train&#x27;)
+
+csv14(v2.reset_index(),F145/&#x27;ecg_features.csv&#x27;)
+write14(F145/&#x27;ecg_index.csv&#x27;,(V1DIR/&#x27;ecg_index.csv&#x27;).read_bytes())
+json14(dict(schema145,revision=rule145[&#x27;revision&#x27;],tag=tag145,parent_tag=TAG_V1,
+            refinement=rule145,experimental=True),F145/&#x27;ecg_feature_schema.json&#x27;)
+saved145 = pd.read_csv(F145/&#x27;ecg_features.csv&#x27;,index_col=0,float_precision=&#x27;round_trip&#x27;)
+check(saved145.index.equals(v1.index) and list(saved145)==cols145 and
+      np.allclose(saved145,v2,equal_nan=True) and
+      digest((F145/&#x27;ecg_index.csv&#x27;).read_bytes())==old145[&#x27;sha256&#x27;][&#x27;ecg_index.csv&#x27;],&#x27;Sai file xuất&#x27;)
+summary145 = dict(status=&#x27;REVIEW&#x27;,version=tag145,parent=TAG_V1,split=VERSION,records=len(v2),
+    features=len(cols145),train_changed=len(ids),train_removed_peaks=int(audit_train.removed.sum()),
+    train_short_before=int(before145.short_rr.sum()),train_short_after=int(after145.short_rr.sum()),
+    train_conflict_candidates=int(ev_train.reason.eq(&#x27;detector_conflict&#x27;).sum()),
+    train_rows_nan=int(v2.loc[T14.record_id].isna().any(axis=1).sum()),
+    sha256={name:digest((F145/name).read_bytes()) for name in old145[&#x27;sha256&#x27;]})
+json14(summary145,R145/&#x27;summary.json&#x27;)
+display(pd.Series({k:v for k,v in summary145.items() if k!=&#x27;sha256&#x27;},name=&#x27;GD14.5&#x27;).to_frame())
+print(&#x27;V2 thử nghiệm:&#x27;,F145,&#x27;\nBáo cáo:&#x27;,R145)
+print(&#x27;REVIEW = chờ xem xét thay đổi. Giảm RR ngắn không chứng minh tăng độ chính xác. Dừng trước GD15.&#x27;)</pre></details></article><aside><b>Đọc cờ quyết định</b><br>edge, low_sqi, timing, morphology_or_insufficient và neighbors_unconfirmed cho biết thiếu bằng chứng. detector_conflict là trường hợp hai bộ dò cùng đánh dấu nhưng hình thái đáng nghi. guard bảo vệ chuỗi ngắn hoặc đỉnh kế tiếp. Chỉ removed_v2 được bỏ ở V2. Không có nhãn chuẩn vị trí đỉnh R để xác nhận sai số.</aside></main></html>

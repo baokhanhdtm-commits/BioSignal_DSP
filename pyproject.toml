@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools==79.0.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "biosignal-dsp"
+version = "0.11.0"
+requires-python = ">=3.13"
+dynamic = ["dependencies"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["app*", "backend*", "labs*"]
+
+[tool.setuptools.package-data]
+app = ["assets/*.css"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

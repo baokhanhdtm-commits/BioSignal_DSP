@@ -1,0 +1,162 @@
+<!doctype html><meta charset="utf-8"><title>GD15.5 · ECG V1</title><style>body{max-width:1040px;margin:40px auto;padding:0 18px;background:#eff5fa;color:#152841;font:17px/1.55 Segoe UI,Arial}article{background:white;padding:18px;margin:18px 0;border-radius:14px}button{background:#007a70;color:white;border:none;padding:12px 18px;border-radius:8px;cursor:pointer;font-weight:bold}pre{overflow:auto;background:#102239;color:#d9f4fa;padding:16px;font:14px/1.55 Consolas,monospace}h2{font-size:19px}small{color:#08776d}</style><small>BIOSIGNAL DSP / GD15.5</small><h1>Tối ưu ngưỡng RF và phân tích lỗi ECG</h1>Dán lần lượt 4 ô vào cuối notebook hiện tại. Chỉ dùng V1 và 5 fold train GD12. Giữ nguyên test. Gửi lại bảng ô 31–33 và ZIP kết quả GD15_5. Ô 31 chạy 10 lần huấn luyện RF. Mục tiêu là tối đa F1 khi Recall vòng trong đạt ít nhất 90%.<script>async function cp(b){let e=b.nextElementSibling;try{await navigator.clipboard.writeText(e.textContent);b.innerText='Đã sao chép'}catch{window.getSelection().selectAllChildren(e);b.innerText='Nhấn Ctrl+C'}}</script><article><h2>30. Đối chiếu V1 và khảo sát điểm RF trên dự đoán ngoài fold GD15</h2><button onclick="cp(this)">Sao chép Cell 30</button><pre># 30. Đối chiếu V1 và khảo sát điểm RF trên dự đoán ngoài fold GD15
+from pathlib import Path
+from datetime import datetime, timezone
+import json, hashlib, numpy as np, pandas as pd, matplotlib.pyplot as plt, sklearn
+from IPython.display import display
+from sklearn.pipeline import make_pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.ensemble import RandomForestClassifier
+from itertools import combinations
+
+root55 = Path(&#x27;/content/drive/MyDrive/BioSignal_DSP&#x27;)
+if not root55.is_dir():
+    from google.colab import drive
+    drive.mount(&#x27;/content/drive&#x27;)
+sp55, tag55, run55 = &#x27;7592f7489416&#x27;,&#x27;bc0cf949da76&#x27;,&#x27;20261222T092223286797Z&#x27;
+v55 = root55/&#x27;03_Features/ECG&#x27;/sp55/tag55
+g55 = root55/&#x27;05_Results/GD15&#x27;/sp55/tag55/run55
+def sha55(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+m55 = json.loads((g55/&#x27;summary.json&#x27;).read_text())
+assert (m55[&#x27;stage&#x27;],m55[&#x27;split&#x27;],m55[&#x27;tag&#x27;],m55[&#x27;positive&#x27;],m55[&#x27;test_evaluated&#x27;])==(&#x27;GD15&#x27;,sp55,tag55,&#x27;A&#x27;,False)
+for f in [&#x27;ecg_features.csv&#x27;,&#x27;ecg_index.csv&#x27;,&#x27;ecg_feature_schema.json&#x27;]:
+    assert sha55(v55/f)==m55[&#x27;sha256_v1&#x27;][f], f
+schema55 = json.loads((v55/&#x27;ecg_feature_schema.json&#x27;).read_text())
+idx55 = pd.read_csv(v55/&#x27;ecg_index.csv&#x27;,index_col=&#x27;record_id&#x27;)
+train55 = idx55.query(&quot;split==&#x27;train&#x27; and label in [&#x27;N&#x27;,&#x27;A&#x27;]&quot;)
+d55 = pd.read_csv(g55/&#x27;oof_predictions.csv&#x27;,index_col=&#x27;record_id&#x27;,float_precision=&#x27;round_trip&#x27;)
+assert d55.index.is_unique and d55[[&#x27;label&#x27;,&#x27;cv_fold&#x27;]].equals(train55[[&#x27;label&#x27;,&#x27;cv_fold&#x27;]])
+assert d55.label.value_counts().to_dict()=={&#x27;N&#x27;:4059,&#x27;A&#x27;:606}
+X55 = pd.read_csv(v55/&#x27;ecg_features.csv&#x27;,index_col=&#x27;record_id&#x27;,float_precision=&#x27;round_trip&#x27;).loc[d55.index]
+assert X55.shape==(4665,23) and list(X55)==m55[&#x27;features&#x27;]==schema55[&#x27;columns&#x27;]
+assert X55.index.equals(d55.index) and not np.isinf(X55.to_numpy()).any()
+y55 = d55.label.eq(&#x27;A&#x27;).to_numpy()
+k55 = d55.cv_fold.to_numpy()
+p55 = d55.RF.to_numpy()
+assert np.array_equal(np.unique(k55,return_counts=True)[1],[933]*5) and set(k55)==set(range(1,6))
+def result55(y,b):
+    return np.where(y,np.where(b,&#x27;TP&#x27;,&#x27;FN&#x27;),np.where(b,&#x27;FP&#x27;,&#x27;TN&#x27;))
+for name in [&#x27;LR&#x27;,&#x27;RF&#x27;]:
+    assert d55[name].between(0,1).all()
+    assert np.array_equal(result55(y55,d55[name].to_numpy()&gt;=.5),d55[name+&#x27;_result&#x27;])
+def score55(y,b):
+    tn,fp,fn,tp = np.bincount(2*y.astype(int)+np.asarray(b,int),minlength=4).tolist()
+    return dict(Recall=tp/(tp+fn),Precision=tp/max(tp+fp,1),F1=2*tp/max(2*tp+fp+fn,1),
+                Accuracy=(tp+tn)/len(y),Specificity=tn/(tn+fp),TN=tn,FP=fp,FN=fn,TP=tp)
+assert [score55(y55,p55&gt;=.5)[c] for c in [&#x27;TN&#x27;,&#x27;FP&#x27;,&#x27;FN&#x27;,&#x27;TP&#x27;]]==[4003,56,92,514]
+# Quy tắc cố định trước khi xét kết quả vòng ngoài
+grid55 = np.arange(101)/100
+def curve55(y,p):
+    return pd.DataFrame([dict(t=t,**score55(y,p&gt;=t)) for t in grid55])
+def pick55(table):
+    ok = table[table.Recall&gt;=.90]
+    return ok.sort_values([&#x27;F1&#x27;,&#x27;Precision&#x27;,&#x27;t&#x27;],ascending=False).iloc[0]
+scan55 = curve55(y55,p55)
+print(&#x27;V1 • 4.665 bản train • sklearn GD15 / hiện tại&#x27;,m55[&#x27;sklearn&#x27;],sklearn.__version__)
+print(&#x27;Chỉ khảo sát. Điểm RF chưa được hiệu chuẩn thành xác suất bệnh.&#x27;)
+display(scan55.iloc[[20,25,30,35,40,45,50]].round(4))
+fig30,ax = plt.subplots(figsize=(10,4))
+scan55.plot(x=&#x27;t&#x27;,y=[&#x27;Precision&#x27;,&#x27;Recall&#x27;,&#x27;F1&#x27;],ax=ax,grid=True)
+ax.axvline(.5,color=&#x27;grey&#x27;,ls=&#x27;--&#x27;)
+ax.axhline(.90,color=&#x27;teal&#x27;,ls=&#x27;:&#x27;)
+ax.set(xlabel=&#x27;Ngưỡng RF&#x27;,ylabel=&#x27;Điểm&#x27;,title=&#x27;GD15 • Khảo sát trên dự đoán OOF toàn train&#x27;)
+plt.show()
+</pre></article><article><h2>31. Nested CV 5 × 4. Mỗi ngưỡng chỉ học từ bốn fold còn lại</h2><button onclick="cp(this)">Sao chép Cell 31</button><pre># 31. Nested CV 5 × 4. Mỗi ngưỡng chỉ học từ bốn fold còn lại
+def rf55():
+    return make_pipeline(SimpleImputer(strategy=&#x27;median&#x27;),
+        RandomForestClassifier(n_estimators=300,min_samples_leaf=2,
+                               class_weight=&#x27;balanced&#x27;,random_state=42,n_jobs=-1))
+# Hai lượt đổi vai fold trong và ngoài dùng cùng ba fold huấn luyện
+inner55 = np.full((5,len(y55)),np.nan)
+for step,(a,b) in enumerate(combinations(range(1,6),2),1):
+    fit = (k55!=a)&amp;(k55!=b)
+    clf55 = rf55().fit(X55.loc[fit],y55[fit])
+    for outer,inner in [(a,b),(b,a)]:
+        mask = k55==inner
+        assert not (fit&amp;mask).any() and np.isnan(inner55[outer-1,mask]).all()
+        inner55[outer-1,mask] = clf55.predict_proba(X55.loc[mask])[:,1]
+    print(f&#x27;{step}/10 • Đã giữ riêng fold {a} và {b}&#x27;)
+del clf55
+cut55 = np.full(len(y55),np.nan)
+rows55 = []
+for fold in range(1,6):
+    val = k55==fold
+    scores = inner55[fold-1]
+    assert np.isfinite(scores[~val]).all() and np.isnan(scores[val]).all()
+    choice = pick55(curve55(y55[~val],scores[~val]))
+    cut55[val] = choice.t
+    # GD15 đã dự đoán fold này bằng RF học trên đúng bốn fold còn lại
+    rows55.append(dict(fold=fold,t=choice.t,inner_recall=choice.Recall,
+                       **score55(y55[val],p55[val]&gt;=choice.t)))
+assert np.isfinite(cut55).all()
+folds55 = pd.DataFrame(rows55)
+pred55 = p55&gt;=cut55
+summary55 = pd.DataFrame({&#x27;LR 0.50&#x27;:score55(y55,d55.LR.to_numpy()&gt;=.5),
+                          &#x27;RF 0.50&#x27;:score55(y55,p55&gt;=.5),
+                          &#x27;RF nested&#x27;:score55(y55,pred55)}).T
+display(folds55.round(4),summary55.round(4))
+print(&#x27;Recall ≥ 90% là điều kiện chọn ở vòng trong. Vòng ngoài có thể thấp hơn.&#x27;)
+</pre></article><article><h2>32. Đối chiếu lỗi theo bản ghi, SQI và đặc trưng DSP</h2><button onclick="cp(this)">Sao chép Cell 32</button><pre># 32. Đối chiếu lỗi theo bản ghi, SQI và đặc trưng DSP
+audit55 = d55.copy()
+audit55[&#x27;threshold_outer&#x27;] = cut55
+audit55[&#x27;nested&#x27;] = result55(y55,pred55)
+audit55[&#x27;both_wrong_05&#x27;] = (audit55.LR_result.isin([&#x27;FN&#x27;,&#x27;FP&#x27;]) &amp; audit55.RF_result.isin([&#x27;FN&#x27;,&#x27;FP&#x27;]))
+audit55[&#x27;missing_features&#x27;] = X55.isna().sum(axis=1)
+audit55 = audit55.join(X55,validate=&#x27;one_to_one&#x27;)
+qfile55 = root55/&#x27;05_Results/GD13&#x27;/sp55/schema55[&#x27;source13&#x27;]/&#x27;ecg_quality.csv&#x27;
+hasq55 = qfile55.is_file()
+if hasq55:
+    assert sha55(qfile55)==schema55[&#x27;quality_sha256&#x27;],&#x27;Sai nguồn SQI GD13&#x27;
+    q55 = pd.read_csv(qfile55,index_col=&#x27;record_id&#x27;)
+    assert q55.index.is_unique
+    audit55[&#x27;sqi&#x27;] = q55.loc[audit55.index,&#x27;sqi&#x27;]
+    assert audit55.sqi.between(0,1).all()
+else:
+    print(&#x27;Thiếu SQI GD13, chỉ phân tích 23 đặc trưng. Kiểm tra&#x27;,qfile55)
+fields55 = ([&#x27;sqi&#x27;] if hasq55 else [])+[&#x27;rmssd_ms&#x27;,&#x27;prr50_pct&#x27;,&#x27;sdrr_ms&#x27;,&#x27;template_corr&#x27;,&#x27;spectral_entropy&#x27;]
+groups55 = audit55.groupby(&#x27;nested&#x27;)
+dsp55 = groups55[fields55].median()
+dsp55.insert(0,&#x27;n&#x27;,groups55.size())
+if hasq55:
+    dsp55[&#x27;sqi_below_080_pct&#x27;] = 100*groups55.sqi.apply(lambda z:(z&lt;.8).mean())
+common55 = audit55[audit55.both_wrong_05]
+assert len(common55)==85
+errors55 = audit55[audit55.nested.isin([&#x27;FN&#x27;,&#x27;FP&#x27;])]
+print(&#x27;Chuyển trạng thái RF từ ngưỡng 0,5 sang ngưỡng chọn trong từng fold&#x27;)
+display(pd.crosstab(audit55.RF_result,audit55.nested))
+print(&#x27;85 bản cả LR và RF sai tại 0,5 • Kết quả sau điều chỉnh&#x27;)
+display(pd.crosstab(common55.label,common55.nested))
+print(&#x27;Trung vị DSP • so FN với TP trong AF, FP với TN trong N. SQI đo đồng thuận hai bộ dò.&#x27;)
+display(dsp55.round(4))
+for code in [&#x27;FN&#x27;,&#x27;FP&#x27;]:
+    print(code,&#x27;• 5 trường hợp sai xa ngưỡng nhất&#x27;)
+    subset = errors55[errors55.nested==code]
+    display(subset.loc[(subset.RF-subset.threshold_outer).abs().nlargest(5).index,
+                       [&#x27;label&#x27;,&#x27;RF&#x27;,&#x27;threshold_outer&#x27;]+fields55].round(4))
+</pre></article><article><h2>33. Đề xuất một ngưỡng cho lần huấn luyện cuối, lưu báo cáo và dừng</h2><button onclick="cp(this)">Sao chép Cell 33</button><pre># 33. Đề xuất một ngưỡng cho lần huấn luyện cuối, lưu báo cáo và dừng
+proposal55 = float(pick55(scan55).t)
+targets55 = pd.Series(dict(Accuracy=.95,Precision=.85,Recall=.90,F1=.87))
+check55 = pd.DataFrame({&#x27;target&#x27;:targets55,&#x27;outer_OOF&#x27;:summary55.loc[&#x27;RF nested&#x27;,targets55.index]})
+check55[&#x27;met&#x27;] = check55.outer_OOF&gt;=check55.target
+assert folds55[[&#x27;TN&#x27;,&#x27;FP&#x27;,&#x27;FN&#x27;,&#x27;TP&#x27;]].sum().sum()==4665
+assert len(errors55)==summary55.loc[&#x27;RF nested&#x27;,[&#x27;FN&#x27;,&#x27;FP&#x27;]].sum()
+out55 = root55/&#x27;05_Results/GD15_5&#x27;/sp55/tag55/datetime.now(timezone.utc).strftime(&#x27;%Y%m%dT%H%M%S%fZ&#x27;)
+out55.mkdir(parents=True,exist_ok=False)
+for fn,df in [(&#x27;threshold_scan&#x27;,scan55),(&#x27;outer_folds&#x27;,folds55),(&#x27;comparison&#x27;,summary55),
+              (&#x27;oof_audit&#x27;,audit55),(&#x27;errors&#x27;,errors55),(&#x27;common_errors_05&#x27;,common55),
+              (&#x27;dsp_medians&#x27;,dsp55),(&#x27;targets&#x27;,check55)]:
+    df.to_csv(out55/(fn+&#x27;.csv&#x27;),index=fn not in [&#x27;threshold_scan&#x27;,&#x27;outer_folds&#x27;])
+fig30.savefig(out55/&#x27;threshold_scan.png&#x27;,dpi=160,bbox_inches=&#x27;tight&#x27;)
+report55 = dict(stage=&#x27;GD15.5&#x27;,status=&#x27;REVIEW&#x27;,source_run=run55,split=sp55,tag=tag55,
+    source_oof_sha256=sha55(g55/&#x27;oof_predictions.csv&#x27;),sklearn_inner=sklearn.__version__,
+    sklearn_outer=m55[&#x27;sklearn&#x27;],model=str(rf55()),positive=&#x27;A&#x27;,sqi_available=hasq55,
+    rule=&#x27;score &gt;= t; t=0:0.01:1; inner recall &gt;=0.90; maximize F1, precision, then t&#x27;,
+    outer_thresholds=folds55.t.tolist(),candidate_threshold=proposal55,
+    nested_oof=summary55.loc[&#x27;RF nested&#x27;].to_dict(),all_targets_met=bool(check55.met.all()),
+    test_evaluated=False,model_exported=False)
+(out55/&#x27;summary.json&#x27;).write_text(json.dumps(report55,ensure_ascii=False,indent=2),encoding=&#x27;utf8&#x27;)
+display(check55.round(4))
+print(&#x27;RF • ngưỡng đề xuất từ OOF toàn train:&#x27;,proposal55)
+print(&#x27;Bảng đánh giá quy trình chọn ngưỡng qua 5 fold ngoài. Ngưỡng chung chưa được kiểm thử độc lập.&#x27;)
+print(&#x27;GD15.5 • REVIEW •&#x27;,out55)
+print(&#x27;Dừng để review. Chưa đánh giá test, chưa xuất mô hình.&#x27;)</pre></article>

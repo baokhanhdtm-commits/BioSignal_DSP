@@ -1,0 +1,390 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BioSignal DSP • GD13</title>
+<style>body{background:#f0f5fa;font:16px/1.6 Segoe UI,Arial;color:#17304b;margin:0}main{max-width:950px;margin:32px auto;padding:0 16px}header{background:#122940;color:white;padding:26px;border-radius:16px}small{letter-spacing:2px;color:#6ce0cf}h1,h2{line-height:1.25;margin:10px 0}h2{font-size:20px}article{background:white;border-radius:14px;padding:20px 24px;margin:16px 0;border:1px solid #d6e0eb}button{float:right;margin:0 0 12px 14px;border:none;border-radius:8px;color:white;background:#007769;padding:12px;font-weight:600;cursor:pointer}summary{cursor:pointer;font-weight:600;color:#007769}pre{overflow:auto;font:14px/1.5 Consolas,monospace;max-height:450px;background:#13283f;color:white;padding:16px}aside{border-left:4px solid #f8b33f;padding:8px 16px;background:#fff9ef}</style>
+<script>async function copy(b){const p=b.parentNode.querySelector('pre');try{await navigator.clipboard.writeText(p.textContent);b.textContent='Đã sao chép ✓'}catch{p.parentNode.open=true;window.getSelection().selectAllChildren(p);b.textContent='Nhấn Ctrl + C'}}</script>
+<main><header><small>BIOSIGNAL DSP / GD13 / 7592f7489416</small><h1>Tiền xử lý và đánh giá chất lượng</h1>Thêm lần lượt bốn ô mã bên dưới Cell 13 trong notebook Colab hiện tại. Dùng CPU. Chọn đúng tài khoản Drive. Nếu phiên bị ngắt, chạy lại từ Cell 14 để dùng các lô đã lưu.</header>
+<p>Không sửa dữ liệu gốc. Kết quả nằm trong <b>05_Results/GD13/7592f7489416/</b> theo từng cấu hình. Chỉ lưu bảng, ảnh, cấu hình và tiến độ. Tín hiệu đã lọc được tính trong RAM. Giữ các hàm này để tái sử dụng.</p><article><button onclick="copy(this)">Sao chép Cell 14</button><h2>14 · GD13 | Xác minh phân tập GD12 và cấu hình dùng chung</h2><p>Kiểm tra mã phiên bản, hash manifest, nhãn và fold. Thiết lập lọc hai chiều cho phân tích ngoại tuyến.</p><details><summary>Xem mã</summary><pre>#@title 14 · GD13 | Xác minh phân tập GD12 và cấu hình dùng chung
+from pathlib import Path
+import sys, subprocess, importlib.util, hashlib, io, json, re, shutil, zipfile, platform
+if importlib.util.find_spec(&quot;mne&quot;) is None:
+    subprocess.check_call([sys.executable,&quot;-m&quot;,&quot;pip&quot;,&quot;install&quot;,&quot;-q&quot;,&quot;mne==1.13.2&quot;])
+import numpy as np, pandas as pd, scipy, mne
+from scipy import signal as sp
+from scipy.io import loadmat
+import matplotlib.pyplot as plt
+from tqdm.auto import tqdm
+from IPython.display import display
+
+ROOT = Path(&#x27;/content/drive/MyDrive/BioSignal_DSP&#x27;)
+if not ROOT.is_dir():
+    from google.colab import drive
+    drive.mount(&#x27;/content/drive&#x27;)
+DATA = ROOT/&#x27;01_Datasets&#x27;
+META = DATA/&#x27;metadata&#x27;
+VERSION = &#x27;7592f7489416&#x27;
+SPLIT = META/&#x27;splits&#x27;/VERSION
+EEG_DIR = DATA/&#x27;EEG/Data&#x27;
+ZIP = DATA/&#x27;ECG/PhysioNet_2017/training2017.zip&#x27;
+def check(condition, why):
+    if not condition:
+        raise ValueError(why)
+
+def digest(b):
+    return hashlib.sha256(b).hexdigest()
+
+def table(name):
+    return pd.read_csv(SPLIT/(name+&#x27;_splits.csv&#x27;))
+
+# Tái tạo mã phiên bản theo thứ tự ghi trong Cell 13.
+parts = {n:(SPLIT/n).read_bytes().decode() for n in [&#x27;ecg_splits.csv&#x27;,&#x27;ecg_splits.json&#x27;,&#x27;eeg_splits.csv&#x27;,
+    &#x27;eeg_splits.json&#x27;,&#x27;ecg_duplicate_review.csv&#x27;,&#x27;eeg_duration_review.csv&#x27;,&#x27;gd12_summary.json&#x27;]}
+check(digest(json.dumps(parts,sort_keys=True).encode())[:12]==VERSION,&#x27;Nội dung phân tập đã thay đổi&#x27;)
+summary12 = json.loads((SPLIT/&#x27;gd12_summary.json&#x27;).read_text())
+check(summary12[&#x27;status&#x27;]==&#x27;PASS&#x27;,&#x27;GD12 chưa PASS&#x27;)
+for name in [&#x27;ecg&#x27;,&#x27;eeg&#x27;]:
+    check(digest((META/(name+&#x27;_manifest.csv&#x27;)).read_bytes())==summary12[&#x27;input_hashes&#x27;][name],
+          f&#x27;Manifest {name} đã thay đổi&#x27;)
+    check(json.loads((SPLIT/(name+&#x27;_splits.json&#x27;)).read_text())==table(name).to_dict(&#x27;records&#x27;),
+          f&#x27;CSV và JSON của {name} khác nhau&#x27;)
+
+def join12(name,key,label):
+    a = table(name)
+    b = pd.read_csv(META/(name+&#x27;_manifest.csv&#x27;))
+    joined = a.merge(b,on=[key,label],validate=&#x27;one_to_one&#x27;)
+    check(len(joined)==len(a) and joined[key].is_unique and joined.signal_hash.is_unique,
+          &#x27;ID, nhãn hoặc tín hiệu trùng/lệch GD12&#x27;)
+    return joined
+
+E = join12(&#x27;ecg&#x27;,&#x27;record_id&#x27;,&#x27;label&#x27;)
+G = join12(&#x27;eeg&#x27;,&#x27;participant_id&#x27;,&#x27;Group&#x27;)
+check(len(E)==8526 and E.split.value_counts().to_dict()=={&#x27;train&#x27;:6820,&#x27;test&#x27;:1706}
+      and E.cv_fold.eq(0).equals(E.split.eq(&#x27;test&#x27;)) and set(E.cv_fold)==set(range(6)),
+      &#x27;Sai phân tập ECG&#x27;)
+check(G.Group.value_counts().to_dict()=={&#x27;A&#x27;:36,&#x27;C&#x27;:29} and
+      G.outer_fold.value_counts().to_dict()==dict.fromkeys(range(1,6),13),&#x27;Sai phân tập EEG&#x27;)
+for i in range(1,6):
+    inner = G[f&#x27;inner_for_outer_{i}&#x27;]
+    check(inner.eq(0).equals(G.outer_fold.eq(i)) and set(inner)==set(range(5)),&#x27;Sai fold trong&#x27;)
+check(ZIP.is_file() and EEG_DIR.is_dir(),&#x27;Kiểm tra Drive và lối tắt Data&#x27;)
+# Ngưỡng khảo sát cố định, không tối ưu theo nhãn. Đổi revision nếu sửa thuật toán.
+CFG = dict(revision=&#x27;gd13.1&#x27;, split=VERSION, ecg_hz=[0.5,40], eeg_hz=[0.5,45],
+           order=4, tolerance_ms=80, sqi_warn=0.8, flat_sec=0.2, rail_frac=0.01,
+           epoch_s=10, overlap_s=5, ptp_uv=200, flat_uv=1, jump_uv=50,
+           line_hz=[50,60], eeg_channels=&#x27;Fp1 Fp2 F3 F4 C3 C4 P3 P4 O1 O2 F7 F8 T3 T4 T5 T6 Fz Cz Pz&#x27;.split(),
+           packages=[platform.python_version(),np.__version__,scipy.__version__,mne.__version__,pd.__version__],
+           split_hashes=[digest((SPLIT/(s+&#x27;_splits.csv&#x27;)).read_bytes()) for s in [&#x27;ecg&#x27;,&#x27;eeg&#x27;]])
+RUN = digest(json.dumps(CFG,sort_keys=True).encode())[:10]
+OUT = ROOT/&#x27;05_Results/GD13&#x27;/VERSION/RUN
+CACHE = OUT/&#x27;checkpoints&#x27;
+CACHE.mkdir(parents=True,exist_ok=True)
+def put(path,data):
+    tmp = path.with_name(path.name+&#x27;.part&#x27;)
+    tmp.write_bytes(data)
+    tmp.replace(path)
+def save(df,name):
+    put(OUT/(name+&#x27;.csv&#x27;),df.to_csv(index=False).encode(&#x27;utf-8-sig&#x27;))
+def write_json(path,obj):
+    put(path,json.dumps(obj,ensure_ascii=False,indent=2,allow_nan=False).encode())
+write_json(OUT/&#x27;config.json&#x27;,CFG)
+def show(name):
+    plt.tight_layout()
+    plt.savefig(OUT/(name+&#x27;.png&#x27;),dpi=180,bbox_inches=&#x27;tight&#x27;)
+    plt.show()
+    plt.close()
+
+# Butterworth SOS hai chiều như Lab 6. Lọc theo trục thời gian cuối.
+def band(x,fs,edges,order=4):
+    sos = sp.butter(order,edges,btype=&#x27;bandpass&#x27;,fs=fs,output=&#x27;sos&#x27;)
+    y = sp.sosfiltfilt(sos,x,axis=-1)
+    check(np.isfinite(y).all(),&#x27;Lọc trả NaN/Inf&#x27;)
+    return y
+
+def psd13(x,fs):
+    return sp.welch(x,fs=fs,window=&#x27;hann&#x27;,nperseg=min(4*fs,x.shape[-1]),axis=-1)
+
+def powers(f,p):
+    def power(lo,hi):
+        return float(np.sum(p[(f&gt;=lo)&amp;(f&lt;hi)])*(f[1]-f[0]))
+    return dict(base=power(0,0.5),line50=power(49,51),line60=power(59,61))
+
+def plotpair(x,y,fs,key,unit,file,peaks=None):
+    fig,ax = plt.subplots(2,1,figsize=(13,6))
+    t = np.arange(min(len(x),10*fs))/fs
+    for a,label,color in [(x,&#x27;Đầu vào&#x27;,&#x27;#8293a6&#x27;),(y,&#x27;Sau lọc&#x27;,&#x27;#007f78&#x27;)]:
+        ax[0].plot(t,a[:len(t)],lw=1,label=label,color=color)
+        f,p = psd13(a,fs)
+        mask = (f&gt;0)&amp;(f&lt;=75)
+        ax[1].semilogy(f[mask],np.maximum(p[mask],1e-20),color=color,label=label)
+    if peaks is not None:
+        r = peaks[peaks&lt;len(t)]
+        ax[0].scatter(r/fs,y[r],s=25,color=&#x27;#d64b39&#x27;,label=&#x27;Ứng viên R&#x27;,zorder=3)
+    ax[0].set(title=key,xlabel=&#x27;Giây&#x27;,ylabel=unit)
+    ax[1].set(xlabel=&#x27;Hz&#x27;,ylabel=unit+&#x27;²/Hz&#x27;,title=&#x27;Welch PSD&#x27;)
+    for a in ax:
+        a.grid(alpha=.2)
+        a.legend()
+    show(file)
+print(&#x27;GD12 đã đối chiếu • ECG&#x27;,len(E),&#x27;• EEG&#x27;,len(G),&#x27;người AD/C • 23 FTD giữ nguyên ngoài phạm vi&#x27;)
+print(OUT)
+display(pd.DataFrame({&#x27;Tín hiệu&#x27;:[&#x27;ECG&#x27;,&#x27;EEG&#x27;],&#x27;Dải khảo sát&#x27;:[&#x27;0,5–40 Hz&#x27;,&#x27;0,5–45 Hz&#x27;],
+                      &#x27;Kiểm tra&#x27;:[&#x27;Hai bộ dò R, đoạn phẳng, cực trị&#x27;,&#x27;Epoch 10 s, chồng 5 s, biên độ, bước nhảy&#x27;]}))</pre></details></article><article><button onclick="copy(this)">Sao chép Cell 15</button><h2>15 · ECG | Đổi đơn vị, lọc và đo đồng thuận đỉnh R</h2><p>ECG 0,5–40 Hz. Ghép một–một trong ±80 ms. SQI = 2M/(N₁ + N₂). Đánh dấu khi SQI dưới 0,8, ít đỉnh, đoạn phẳng ≥ 0,2 s hoặc mẫu trùng cực trị ≥ 1%. Cực trị lặp chỉ gợi ý bão hòa. Hai bộ dò cùng sai vẫn có thể đồng thuận.</p><details><summary>Xem mã</summary><pre>#@title 15 · ECG | Đổi đơn vị, lọc và đo đồng thuận đỉnh R
+# Đọc đúng cặp MAT/HEA trong ZIP, không giải nén hàng nghìn tệp lên Drive.
+def ecg_input(z,row):
+    k = row.record_id
+    lines = [s.split() for s in z.read(hea[k]).decode().splitlines() if s.strip() and not s.startswith(&#x27;#&#x27;)]
+    h,lead = lines[:2]
+    x = loadmat(io.BytesIO(z.read(mat[k])))[&#x27;val&#x27;]
+    fs = int(h[2])
+    check(h[0]==k and h[1]==&#x27;1&#x27; and fs==row.fs==300 and x.shape==(1,int(h[3]))
+          and x.size==row.n_samples and digest(x.tobytes())==row.signal_hash,&#x27;MAT/HEA lệch GD12&#x27;)
+    a = re.fullmatch(r&#x27;([0-9.]+)(?:\((-?\d+)\))?(?:/mV)?&#x27;,lead[2])
+    check(lead[0]==k+&#x27;.mat&#x27; and a and float(a[1])&gt;0,&#x27;Kiểm tra gain và đơn vị mV&#x27;)
+    return (x[0].astype(float)-int(a[2] or lead[4]))/float(a[1]),fs
+
+# Lab 6: Pan–Tompkins giản lược và ngưỡng theo phân vị 99,5.
+def r_detectors(y,fs):
+    v = y-np.median(y)
+    sign = -1 if abs(np.percentile(v,0.5))&gt;np.percentile(v,99.5) else 1
+    v = sign*v
+    b = band(v,fs,[5,15],2)
+    w,d,r = int(.15*fs),int(.25*fs),int(.08*fs)
+    mwi = np.convolve(np.diff(b,prepend=b[0])**2,np.ones(w)/w,&#x27;same&#x27;)
+    c = np.minimum(mwi,np.percentile(mwi,98))
+    peaks = []
+    for p in sp.find_peaks(mwi,height=c.mean()+.2*c.std(),distance=d)[0]:
+        lo = max(0,p-r)
+        j = lo+np.argmax(b[lo:p+r])
+        if not peaks or j-peaks[-1]&gt;=d:
+            peaks.append(j)
+    alt = sp.find_peaks(v,height=.45*np.percentile(v,99.5),distance=int(.4*fs))[0]
+    return np.array(peaks,dtype=int),alt,sign
+
+def agreement(a,b,tol):
+    i=j=m=0
+    while i&lt;len(a) and j&lt;len(b):
+        if abs(a[i]-b[j])&lt;=tol:
+            m+=1
+            i+=1
+            j+=1
+        elif a[i]&lt;b[j]:
+            i+=1
+        else:
+            j+=1
+    return 2*m/(len(a)+len(b)) if len(a)+len(b) else 0.
+
+def process_ecg(x,fs):
+    y = band(x,fs,CFG[&#x27;ecg_hz&#x27;],CFG[&#x27;order&#x27;])
+    p,q,sign = r_detectors(y,fs)
+    sqi = agreement(p,q,round(fs*CFG[&#x27;tolerance_ms&#x27;]/1000))
+    runs = np.diff(np.r_[0,np.flatnonzero(np.diff(x)!=0)+1,len(x)])
+    flat = runs[runs&gt;=round(CFG[&#x27;flat_sec&#x27;]*fs)].sum()/len(x)
+    extreme = np.mean((x==x.min())|(x==x.max()))
+    flags = []
+    if len(p)&lt;2 or len(q)&lt;2: flags.append(&#x27;few_peaks&#x27;)
+    if sqi&lt;CFG[&#x27;sqi_warn&#x27;]: flags.append(&#x27;agreement&#x27;)
+    if flat&gt;0: flags.append(&#x27;flat&#x27;)
+    if extreme&gt;=CFG[&#x27;rail_frac&#x27;]: flags.append(&#x27;extremes&#x27;)
+    info = dict(sqi=sqi,n_pt=len(p),n_threshold=len(q),polarity=sign,flat_frac=float(flat),
+                extreme_frac=float(extreme),flags=&#x27;|&#x27;.join(flags),review=bool(flags))
+    for s,a in [(&#x27;in&#x27;,x),(&#x27;out&#x27;,y)]:
+        info.update({k+&#x27;_&#x27;+s:v for k,v in powers(*psd13(a,fs)).items()})
+    return y,p,info
+
+def zip_index(z,ext):
+    names = [n for n in z.namelist() if n.endswith(ext)]
+    idx = {Path(n).stem:n for n in names}
+    check(len(idx)==len(names) and set(E.record_id)&lt;=set(idx),&#x27;ZIP thiếu hoặc trùng &#x27;+ext)
+    return idx
+
+def failure(key,ex):
+    return {&#x27;id&#x27;:key,&#x27;error&#x27;:str(ex)[:400]}
+
+local_zip = Path(&#x27;/content&#x27;)/(&#x27;gd13_&#x27;+VERSION+&#x27;.zip&#x27;)
+shutil.copyfile(ZIP,local_zip)
+ecg_rows,ecg_errors = [],[]
+with zipfile.ZipFile(local_zip) as z:
+    mat,hea = zip_index(z,&#x27;.mat&#x27;),zip_index(z,&#x27;.hea&#x27;)
+    for start in tqdm(range(0,len(E),250),desc=&#x27;ECG • lô 250&#x27;):
+        pack = E.iloc[start:start+250]
+        cache = CACHE/f&#x27;ecg_{start}.json&#x27;
+        if cache.exists():
+            rows = json.loads(cache.read_text())
+            check([a[&#x27;record_id&#x27;] for a in rows]==list(pack.record_id),&#x27;Sai cache ECG&#x27;)
+        else:
+            rows = []
+            for row in pack.itertuples():
+                try:
+                    x,fs = ecg_input(z,row)
+                    y,p,info = process_ecg(x,fs)
+                    rows.append(dict(record_id=row.record_id,**info))
+                except Exception as ex:
+                    ecg_errors.append(failure(row.record_id,ex))
+            if len(rows)==len(pack):
+                write_json(cache,rows)
+        ecg_rows.extend(rows)
+    save(pd.DataFrame(ecg_errors,columns=[&#x27;id&#x27;,&#x27;error&#x27;]),&#x27;ecg_errors&#x27;)
+    check(ecg_rows, f&#x27;Không đọc được ECG: {ecg_errors[:1]}&#x27;)
+    EC = E[[&#x27;record_id&#x27;,&#x27;split&#x27;]].merge(pd.DataFrame(ecg_rows),validate=&#x27;one_to_one&#x27;)
+    save(EC,&#x27;ecg_quality&#x27;)
+    train13 = EC[EC.split==&#x27;train&#x27;]
+    check(len(train13)&gt;0,&#x27;Xem ecg_errors.csv&#x27;)
+    row = E.set_index(&#x27;record_id&#x27;,drop=False).loc[train13.record_id.iloc[0]]
+    x,fs = ecg_input(z,row)
+    y,p,info = process_ecg(x,fs)
+    plotpair(x,y,fs,f&#x27;{row.record_id} • Train • SQI = {info[&quot;sqi&quot;]:.3f}&#x27;,&#x27;mV&#x27;,&#x27;01_ecg&#x27;,p)
+print(&#x27;ECG đã xử lý&#x27;,len(EC),&#x27;• Lỗi&#x27;,len(ecg_errors),&#x27;• Chỉ xem thống kê tập train&#x27;)
+display(train13[[&#x27;sqi&#x27;,&#x27;n_pt&#x27;,&#x27;n_threshold&#x27;,&#x27;flat_frac&#x27;,&#x27;extreme_frac&#x27;]].describe().round(4))
+print(&#x27;SQI = 2 × số cặp khớp / tổng số đỉnh hai bộ dò. Cờ chỉ dùng để review.&#x27;)
+if ecg_errors: display(pd.DataFrame(ecg_errors).head())</pre></details></article><article><button onclick="copy(this)">Sao chép Cell 16</button><h2>16 · EEG | 65 người AD/C, lọc theo đoạn liên tục và kiểm tra từng epoch</h2><p>EEG 0,5–45 Hz. So sánh đầu vào với bản lọc thử. Chưa xác định lịch sử lọc của dữ liệu Drive. Cờ biên độ, bước nhảy hoặc annotation được lưu kèm vị trí epoch. Không dùng ngưỡng để loại người.</p><details><summary>Xem mã</summary><pre>#@title 16 · EEG | 65 người AD/C, lọc theo đoạn liên tục và kiểm tra từng epoch
+# Dữ liệu Drive có thể đã được xử lý. Giữ cả đầu vào và kết quả khảo sát,
+# không tự động chạy ICA, đổi tham chiếu hoặc thêm notch.
+files13 = list(EEG_DIR.rglob(&#x27;*.set&#x27;))
+paths13 = {p.name.split(&#x27;_&#x27;)[0]:p for p in files13}
+check(len(paths13)==len(files13),&#x27;Trùng ID EEG trong Drive&#x27;)
+
+def eeg_input(row):
+    path = paths13[row.participant_id]
+    with mne.io.read_raw_eeglab(path,preload=True,verbose=False) as raw:
+        x = raw.get_data()
+        fs = int(raw.info[&#x27;sfreq&#x27;])
+        check(raw.ch_names==CFG[&#x27;eeg_channels&#x27;] and raw.info[&#x27;sfreq&#x27;]==500
+              and x.shape==(19,row.n_samples) and digest(x.tobytes())==row.signal_hash,
+              &#x27;Dữ liệu, kênh hoặc fs lệch GD12&#x27;)
+        events = [(round((t-raw.first_time)*fs),max(1,round(d*fs)),str(s).lower())
+                  for t,d,s in zip(raw.annotations.onset,raw.annotations.duration,raw.annotations.description)]
+        header = [float(raw.info[&#x27;highpass&#x27;]),float(raw.info[&#x27;lowpass&#x27;])]
+    return x*1e6,fs,events,header
+
+# Không lọc xuyên qua biên gián đoạn. Đánh dấu vùng giáp biên và đoạn quá ngắn.
+def process_eeg(x,fs,events):
+    n = x.shape[1]
+    cuts = {0,n}
+    bad = np.zeros(n,dtype=bool)
+    for a,d,label in events:
+        b = a+d
+        if &#x27;boundary&#x27; in label or label.startswith(&#x27;bad&#x27;):
+            cuts.update(j for j in (a,b) if 0&lt;j&lt;n)
+            bad[max(a-fs,0):max(0,min(b+fs,n))] = True
+    edges = sorted(cuts)
+    y = np.zeros_like(x)
+    for a,b in zip(edges,edges[1:]):
+        if b-a&lt;2*fs:
+            bad[a:b] = True
+        else:
+            y[:,a:b] = band(x[:,a:b],fs,CFG[&#x27;eeg_hz&#x27;],CFG[&#x27;order&#x27;])
+    length = round(fs*CFG[&#x27;epoch_s&#x27;])
+    step = length-round(fs*CFG[&#x27;overlap_s&#x27;])
+    rows = []
+    for a in range(0,n-length+1,step):
+        b = a+length
+        epoch = y[:,a:b]
+        ptp = np.ptp(epoch,axis=1)
+        jump = np.max(np.abs(np.diff(x[:,a:b],axis=1)),axis=1)
+        flags = []
+        if bad[a:b].any(): flags.append(&#x27;annotation&#x27;)
+        if ptp.max()&gt;CFG[&#x27;ptp_uv&#x27;]: flags.append(&#x27;large&#x27;)
+        if ptp.min()&lt;CFG[&#x27;flat_uv&#x27;]: flags.append(&#x27;flat&#x27;)
+        if jump.max()&gt;CFG[&#x27;jump_uv&#x27;]: flags.append(&#x27;jump&#x27;)
+        channels = np.flatnonzero((ptp&gt;CFG[&#x27;ptp_uv&#x27;])|(ptp&lt;CFG[&#x27;flat_uv&#x27;])|(jump&gt;CFG[&#x27;jump_uv&#x27;]))
+        rows.append(dict(start_sample=a,stop_exclusive=b,ptp_max_uv=float(ptp.max()),
+                         ptp_min_uv=float(ptp.min()),jump_max_uv=float(jump.max()),
+                         channels=&#x27;,&#x27;.join(CFG[&#x27;eeg_channels&#x27;][j] for j in channels),
+                         flags=&#x27;|&#x27;.join(flags),usable=not flags))
+    check(rows,&#x27;Không đủ 10 giây&#x27;)
+    return y,rows
+
+def eeg_stats(row,draw=False):
+    key = row.participant_id
+    x,fs,events,header = eeg_input(row)
+    y,rows = process_eeg(x,fs,events)
+    used = sum(r[&#x27;usable&#x27;] for r in rows)
+    info = dict(participant_id=key,epochs=len(rows),usable=used,retained=used/len(rows),
+                annotations=len(events),header_hp=header[0],header_lp=header[1])
+    for suffix,v in [(&#x27;in&#x27;,x),(&#x27;out&#x27;,y)]:
+        f,p = psd13(v,fs)
+        info.update({k+&#x27;_&#x27;+suffix:z for k,z in powers(f,p.mean(axis=0)).items()})
+    if draw:
+        a = next((r[&#x27;start_sample&#x27;] for r in rows if r[&#x27;usable&#x27;]),0)
+        sl = slice(a,a+10*fs)
+        j = CFG[&#x27;eeg_channels&#x27;].index(&#x27;O1&#x27;)
+        plotpair(x[j,sl],y[j,sl],fs,f&#x27;{key} • O1 • từ {a/fs:g} s&#x27;,&#x27;µV&#x27;,&#x27;02_eeg&#x27;)
+        fig,ax = plt.subplots(figsize=(14,8))
+        offsets = np.arange(19)[::-1]*100
+        ax.plot(np.arange(10*fs)/fs,y[:,sl].T+offsets,lw=.55,color=&#x27;#6940bd&#x27;)
+        ax.set_yticks(offsets,CFG[&#x27;eeg_channels&#x27;])
+        ax.set(title=f&#x27;{key} • Sau lọc • hai đường nền cách nhau 100 µV&#x27;,xlabel=&#x27;Giây&#x27;)
+        show(&#x27;03_eeg_channels&#x27;)
+    return dict(info=info,rows=rows)
+
+def run_eeg13():
+    people,epochs,errors = [],[],[]
+    for row in tqdm(G.itertuples(),total=len(G),desc=&#x27;EEG • người&#x27;):
+        key = row.participant_id
+        cache = CACHE/(key+&#x27;.json&#x27;)
+        try:
+            if cache.exists():
+                data = json.loads(cache.read_text())
+            else:
+                data = eeg_stats(row)
+                write_json(cache,data)
+            check(data[&#x27;info&#x27;][&#x27;participant_id&#x27;]==key and len(data[&#x27;rows&#x27;])==data[&#x27;info&#x27;][&#x27;epochs&#x27;],&#x27;Sai cache EEG&#x27;)
+            people.append(data[&#x27;info&#x27;])
+            epochs.extend(dict(participant_id=key,**r) for r in data[&#x27;rows&#x27;])
+        except Exception as ex:
+            errors.append(failure(key,ex))
+    save(pd.DataFrame(errors,columns=[&#x27;id&#x27;,&#x27;error&#x27;]),&#x27;eeg_errors&#x27;)
+    if errors: display(pd.DataFrame(errors).head())
+    check(people,f&#x27;Không đọc được EEG: {errors[:1]}&#x27;)
+    subjects = pd.DataFrame(people)
+    segments = pd.DataFrame(epochs)
+    save(subjects,&#x27;eeg_quality&#x27;)
+    save(segments,&#x27;eeg_epochs&#x27;)
+    example = &#x27;sub-002&#x27; if &#x27;sub-002&#x27; in set(subjects.participant_id) else people[0][&#x27;participant_id&#x27;]
+    eeg_stats(G.set_index(&#x27;participant_id&#x27;,drop=False).loc[example],draw=True)
+    return subjects,segments,errors
+
+EE,EP,eeg_errors = run_eeg13()
+print(&#x27;Đọc thành công&#x27;,len(EE),&#x27;• Lỗi&#x27;,len(eeg_errors),&#x27;• Epoch đạt quy tắc&#x27;,int(EP.usable.sum()),&#x27;/&#x27;,len(EP))
+display(EE.loc[EE.participant_id.isin([&#x27;sub-003&#x27;,&#x27;sub-010&#x27;,&#x27;sub-031&#x27;])])
+display(EP[&#x27;flags&#x27;].replace(&#x27;&#x27;,&#x27;Đạt&#x27;).value_counts().to_frame(&#x27;Số epoch&#x27;))
+print(&#x27;Mốc thử nghiệm: biên độ đỉnh–đỉnh 1–200 µV, bước nhảy đầu vào ≤ 50 µV/mẫu. Giữ nguyên mọi người.&#x27;)</pre></details></article><article><button onclick="copy(this)">Sao chép Cell 17</button><h2>17 · GD13 | Tổng kết, kiểm tra và lưu báo cáo để review</h2><p>Gửi lại bảng tổng kết, công suất, năm người giữ ít epoch nhất và các đồ thị. Nếu có lỗi, xem ecg_errors.csv hoặc eeg_errors.csv. Dừng trước GD14.</p><details><summary>Xem mã</summary><pre>#@title 17 · GD13 | Tổng kết, kiểm tra và lưu báo cáo để review
+check(not ecg_errors and not eeg_errors and len(EC)==8526 and len(EE)==65,
+      &#x27;Chưa đủ bản ghi. Xem bảng lỗi rồi chạy lại cell tương ứng.&#x27;)
+check(set(EC.record_id)==set(E.record_id) and set(EE.participant_id)==set(G.participant_id)
+      and EC.sqi.between(0,1).all() and not EP.duplicated([&#x27;participant_id&#x27;,&#x27;start_sample&#x27;]).any(),
+      &#x27;Kiểm tra ID, SQI hoặc epoch bị lặp&#x27;)
+expected = ((G.set_index(&#x27;participant_id&#x27;).n_samples-5000)//2500+1).sort_index()
+counts = EP.groupby(&#x27;participant_id&#x27;).usable.agg([&#x27;size&#x27;,&#x27;sum&#x27;]).sort_index()
+check(counts[&#x27;size&#x27;].equals(expected) and counts[&#x27;sum&#x27;].equals(EE.set_index(&#x27;participant_id&#x27;).usable.sort_index()),
+      &#x27;Số epoch không khớp GD12&#x27;)
+train13 = EC[EC.split==&#x27;train&#x27;]
+check(len(train13)==6820 and len(EC)-len(train13)==1706,&#x27;Sai train/test&#x27;)
+review_people = EE.loc[EE.usable==0,&#x27;participant_id&#x27;].tolist()
+metrics = []
+for label,df,unit in [(&#x27;ECG train&#x27;,train13,&#x27;mV²&#x27;),(&#x27;EEG AD/C&#x27;,EE,&#x27;µV²&#x27;)]:
+    for k in [&#x27;base&#x27;,&#x27;line50&#x27;,&#x27;line60&#x27;]:
+        before,after = df[k+&#x27;_in&#x27;],df[k+&#x27;_out&#x27;]
+        ok = (before&gt;0)&amp;(after&gt;0)
+        delta = 10*np.log10(after[ok]/before[ok])
+        metrics.append(dict(source=label,band=k,unit=unit,median_in=before.median(),
+                            median_out=after.median(),median_change_dB=delta.median(),n=int(ok.sum())))
+power_table = pd.DataFrame(metrics)
+save(power_table,&#x27;power_summary&#x27;)
+display(power_table)
+print(&#x27;Công suất Welch • base dưới 0,5 Hz, line50 và line60 trong ±1 Hz. dB âm là suy giảm, không phải SNR.&#x27;)
+fig,ax = plt.subplots(1,2,figsize=(13,4))
+ax[0].hist(train13.sqi,bins=np.linspace(0,1,21),color=&#x27;#087f78&#x27;)
+ax[0].axvline(CFG[&#x27;sqi_warn&#x27;],color=&#x27;#cb503a&#x27;,ls=&#x27;--&#x27;)
+ax[0].set(title=&#x27;Đồng thuận hai bộ dò R • ECG train&#x27;,xlabel=&#x27;SQI&#x27;,ylabel=&#x27;Bản ghi&#x27;)
+ax[1].hist(100*EE.retained,bins=np.linspace(0,100,21),color=&#x27;#6940bd&#x27;)
+ax[1].set(title=&#x27;Tỷ lệ epoch đạt theo người • EEG&#x27;,xlabel=&#x27;% epoch đạt&#x27;,ylabel=&#x27;Người&#x27;)
+show(&#x27;04_quality&#x27;)
+report13 = dict(status=&#x27;REVIEW&#x27; if review_people else &#x27;COMPLETE&#x27;,split=VERSION,run=RUN,
+                ecg_count=len(EC),ecg_train=len(train13),ecg_test=len(EC)-len(train13),
+                train_sqi_median=float(train13.sqi.median()),train_flagged=int(train13.review.sum()),
+                eeg_people=len(EE),epochs=len(EP),epochs_usable=int(EP.usable.sum()),
+                people_no_usable=review_people,median_retained_pct=round(100*float(EE.retained.median()),2))
+write_json(OUT/&#x27;summary.json&#x27;,report13)
+display(pd.Series(report13,name=&#x27;GD13&#x27;).to_frame())
+display(EE.nsmallest(5,&#x27;retained&#x27;)[[&#x27;participant_id&#x27;,&#x27;epochs&#x27;,&#x27;usable&#x27;,&#x27;retained&#x27;]])
+print(&#x27;Kết quả:&#x27;,OUT)
+print(&#x27;Dừng GD13. Chưa loại bản ghi, đổi phân tập, trích đặc trưng ML hay huấn luyện.&#x27;)</pre></details></article><aside>Ngưỡng dùng cho khảo sát kỹ thuật. Không điều chỉnh theo nhãn hay tập test. Phổ giảm sau lọc chưa chứng minh tín hiệu hữu ích được giữ nguyên. Với EEG cần kiểm tra độ nhạy của các ngưỡng trong vòng train khi phát triển mô hình.</aside></main></html>

@@ -1,0 +1,112 @@
+<!doctype html><meta charset="utf-8"><title>GD15 · ECG V1</title><style>body{max-width:1040px;margin:40px auto;padding:0 18px;background:#eff5fa;color:#152841;font:17px/1.55 Segoe UI,Arial}article{background:white;padding:18px;margin:18px 0;border-radius:14px}button{background:#007a70;color:white;border:none;padding:12px 18px;border-radius:8px;cursor:pointer;font-weight:bold}pre{overflow:auto;background:#102239;color:#d9f4fa;padding:16px;font:14px/1.55 Consolas,monospace}h2{font-size:19px}small{color:#08776d}</style><small>BIOSIGNAL DSP / GD15</small><h1>Phân loại ECG · Normal và AF</h1>Dán lần lượt 4 ô vào cuối notebook hiện tại. Chỉ dùng V1 và 5 fold train GD12. Giữ nguyên test. Sau ô 29, gửi bảng và biểu đồ ô 28 cùng trạng thái ô 29.<script>async function cp(b){let e=b.nextElementSibling;try{await navigator.clipboard.writeText(e.textContent);b.innerText='Đã sao chép'}catch{window.getSelection().selectAllChildren(e);b.innerText='Nhấn Ctrl+C'}}</script><article><h2>26. Xác minh V1 và lấy đúng các fold N/A</h2><button onclick="cp(this)">Sao chép Cell 26</button><pre># 26. Xác minh V1 và lấy đúng các fold N/A
+from pathlib import Path
+from datetime import datetime, timezone
+import hashlib, json, sklearn, numpy as np, pandas as pd
+import matplotlib.pyplot as plt
+from IPython.display import display
+
+root15 = Path(&#x27;/content/drive/MyDrive/BioSignal_DSP&#x27;)
+if not root15.is_dir():
+    from google.colab import drive
+    drive.mount(&#x27;/content/drive&#x27;)
+split15, tag15 = &#x27;7592f7489416&#x27;, &#x27;bc0cf949da76&#x27;
+src15 = root15/&#x27;03_Features/ECG&#x27;/split15/tag15
+meta15 = json.loads((root15/&#x27;05_Results/GD14&#x27;/split15/tag15/&#x27;summary.json&#x27;).read_text())
+assert meta15[&#x27;status&#x27;]==&#x27;COMPLETE&#x27; and meta15[&#x27;tag&#x27;]==tag15
+for name in [&#x27;ecg_index.csv&#x27;,&#x27;ecg_features.csv&#x27;,&#x27;ecg_feature_schema.json&#x27;]:
+    assert hashlib.sha256((src15/name).read_bytes()).hexdigest()==meta15[&#x27;sha256&#x27;][name], name
+schema15 = json.loads((src15/&#x27;ecg_feature_schema.json&#x27;).read_text())
+assert (schema15[&#x27;split&#x27;],schema15[&#x27;tag&#x27;])==(split15,tag15)
+idx15 = pd.read_csv(src15/&#x27;ecg_index.csv&#x27;,index_col=&#x27;record_id&#x27;)
+assert idx15.index.is_unique and len(idx15)==8526
+tr15 = idx15.query(&quot;split==&#x27;train&#x27; and label in [&#x27;N&#x27;,&#x27;A&#x27;]&quot;).copy()
+assert tr15.label.value_counts().to_dict()=={&#x27;N&#x27;:4059,&#x27;A&#x27;:606}
+fold15 = tr15.cv_fold
+assert fold15.isin(range(1,6)).all() and (pd.crosstab(fold15,tr15.label)&gt;0).all().all()
+X15 = pd.read_csv(src15/&#x27;ecg_features.csv&#x27;,index_col=&#x27;record_id&#x27;,float_precision=&#x27;round_trip&#x27;).loc[tr15.index]
+assert X15.index.equals(tr15.index) and list(X15)==schema15[&#x27;columns&#x27;] and X15.shape==(4665,23)
+assert not np.isinf(X15.to_numpy()).any()
+y15 = tr15.label.eq(&#x27;A&#x27;).astype(int)
+display(pd.crosstab(fold15,tr15.label,margins=True))
+print(&#x27;V1 • train N/A&#x27;,X15.shape,&#x27;• Dòng thiếu giá trị&#x27;,X15.isna().any(axis=1).sum())
+print(&#x27;Nếu luôn đoán N, accuracy =&#x27;,round(100*(1-y15.mean()),2),&#x27;%, recall AF = 0%&#x27;)
+</pre></article><article><h2>27. Huấn luyện trên 4 fold, dự đoán fold còn lại</h2><button onclick="cp(this)">Sao chép Cell 27</button><pre># 27. Huấn luyện trên 4 fold, dự đoán fold còn lại
+from sklearn.pipeline import make_pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.base import clone
+from sklearn.metrics import (confusion_matrix, f1_score, precision_score, recall_score,
+    average_precision_score, roc_auc_score, accuracy_score, balanced_accuracy_score)
+
+models15 = {
+    &#x27;LR&#x27;: make_pipeline(SimpleImputer(strategy=&#x27;median&#x27;), StandardScaler(),
+        LogisticRegression(class_weight=&#x27;balanced&#x27;,max_iter=3000,random_state=42)),
+    &#x27;RF&#x27;: make_pipeline(SimpleImputer(strategy=&#x27;median&#x27;),
+        RandomForestClassifier(n_estimators=300,min_samples_leaf=2,
+            class_weight=&#x27;balanced&#x27;,random_state=42,n_jobs=-1))
+}
+def metrics15(y,p):
+    pred = (p&gt;=0.5).astype(int)
+    tn,fp,fn,tp = confusion_matrix(y,pred,labels=[0,1]).ravel()
+    return dict(F1_AF=f1_score(y,pred,zero_division=0),Recall_AF=recall_score(y,pred),
+        Precision_AF=precision_score(y,pred,zero_division=0),AP=average_precision_score(y,p),
+        Macro_F1=f1_score(y,pred,average=&#x27;macro&#x27;),ROC_AUC=roc_auc_score(y,p),
+        Accuracy=accuracy_score(y,pred),Balanced_acc=balanced_accuracy_score(y,pred),
+        TN=tn,FP=fp,FN=fn,TP=tp)
+
+oof15 = tr15[[&#x27;label&#x27;,&#x27;cv_fold&#x27;]].copy()
+rows15 = []
+for name,pipe in models15.items():
+    scores = pd.Series(np.nan,index=X15.index)
+    for fold in range(1,6):
+        val = fold15.eq(fold)
+        assert scores[val].isna().all()
+        model = clone(pipe).fit(X15.loc[~val],y15.loc[~val])
+        scores.loc[val] = model.predict_proba(X15.loc[val])[:,1]
+        rows15.append(dict(model=name,fold=fold,**metrics15(y15[val],scores[val])))
+        print(name,fold,&#x27;/ 5 • F1 AF&#x27;,round(rows15[-1][&#x27;F1_AF&#x27;],4))
+    assert scores.between(0,1).all()
+    oof15[name] = scores
+cv15 = pd.DataFrame(rows15)
+display(cv15.round(4))
+</pre></article><article><h2>28. So sánh các mô hình bằng dự đoán ngoài fold</h2><button onclick="cp(this)">Sao chép Cell 28</button><pre># 28. So sánh các mô hình bằng dự đoán ngoài fold
+from sklearn.metrics import ConfusionMatrixDisplay, PrecisionRecallDisplay
+summary15 = pd.DataFrame({k:metrics15(y15,oof15[k]) for k in models15}).T
+stats15 = cv15.groupby(&#x27;model&#x27;)[[&#x27;F1_AF&#x27;,&#x27;Recall_AF&#x27;,&#x27;Precision_AF&#x27;,&#x27;AP&#x27;,&#x27;Macro_F1&#x27;]].agg([&#x27;mean&#x27;,&#x27;std&#x27;])
+display(stats15.round(4),summary15.round(4))
+fig15,axes = plt.subplots(1,3,figsize=(15,4),layout=&#x27;constrained&#x27;)
+for ax,k in zip(axes,models15):
+    ConfusionMatrixDisplay.from_predictions(y15,oof15[k]&gt;=0.5,labels=[0,1],
+        display_labels=[&#x27;N&#x27;,&#x27;AF&#x27;],ax=ax,colorbar=False,cmap=&#x27;Blues&#x27;,values_format=&#x27;d&#x27;)
+    ax.set(title=k+&#x27; • ngưỡng 0,5&#x27;,xlabel=&#x27;Dự đoán&#x27;,ylabel=&#x27;Nhãn gốc&#x27;)
+    PrecisionRecallDisplay.from_predictions(y15,oof15[k],name=k,ax=axes[2])
+axes[2].axhline(y15.mean(),ls=&#x27;--&#x27;,color=&#x27;gray&#x27;,label=&#x27;Tỷ lệ AF&#x27;)
+axes[2].set(title=&#x27;Precision – Recall&#x27;,xlim=(0,1),ylim=(0,1.04))
+axes[2].legend(loc=&#x27;lower left&#x27;)
+plt.show()
+print(&#x27;AP là Average Precision. FN là số bản AF bị bỏ sót, FP là số bản N bị dự đoán AF.&#x27;)
+print(&#x27;Chênh lệch F1 AF từng fold (RF trừ LR)&#x27;)
+display(cv15.pivot(index=&#x27;fold&#x27;,columns=&#x27;model&#x27;,values=&#x27;F1_AF&#x27;).eval(&#x27;RF - LR&#x27;).round(4))
+</pre></article><article><h2>29. Lưu báo cáo riêng từng lần chạy và dừng để review</h2><button onclick="cp(this)">Sao chép Cell 29</button><pre># 29. Lưu báo cáo riêng từng lần chạy và dừng để review
+assert len(cv15)==10 and oof15.index.equals(tr15.index)
+assert (summary15[[&#x27;TN&#x27;,&#x27;FP&#x27;,&#x27;FN&#x27;,&#x27;TP&#x27;]].sum(axis=1)==4665).all()
+out15 = root15/&#x27;05_Results/GD15&#x27;/split15/tag15/datetime.now(timezone.utc).strftime(&#x27;%Y%m%dT%H%M%S%fZ&#x27;)
+out15.mkdir(parents=True,exist_ok=False)
+audit15 = oof15.copy()
+for k in models15:
+    pred = audit15[k]&gt;=0.5
+    audit15[k+&#x27;_result&#x27;] = np.where(y15==1,np.where(pred,&#x27;TP&#x27;,&#x27;FN&#x27;),np.where(pred,&#x27;FP&#x27;,&#x27;TN&#x27;))
+audit15.to_csv(out15/&#x27;oof_predictions.csv&#x27;)
+cv15.to_csv(out15/&#x27;fold_metrics.csv&#x27;,index=False)
+summary15.to_csv(out15/&#x27;oof_metrics.csv&#x27;,index_label=&#x27;model&#x27;)
+stats15.to_csv(out15/&#x27;fold_summary.csv&#x27;)
+fig15.savefig(out15/&#x27;comparison.png&#x27;,dpi=160,bbox_inches=&#x27;tight&#x27;)
+report15 = dict(status=&#x27;REVIEW&#x27;,stage=&#x27;GD15&#x27;,tag=tag15,split=split15,train_N=4059,train_A=606,
+    test_evaluated=False,threshold=0.5,positive=&#x27;A&#x27;,sklearn=sklearn.__version__,
+    features=list(X15),sha256_v1=meta15[&#x27;sha256&#x27;],models={k:str(v) for k,v in models15.items()})
+(out15/&#x27;summary.json&#x27;).write_text(json.dumps(report15,ensure_ascii=False,indent=2))
+display(summary15[[&#x27;F1_AF&#x27;,&#x27;Recall_AF&#x27;,&#x27;Precision_AF&#x27;,&#x27;AP&#x27;,&#x27;FN&#x27;,&#x27;FP&#x27;]].round(4))
+print(&#x27;GD15 • REVIEW •&#x27;,out15)
+print(&#x27;Dừng tại đây. Chưa chọn mô hình triển khai, chưa đánh giá test.&#x27;)</pre></article>

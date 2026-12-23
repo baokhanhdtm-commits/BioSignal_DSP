@@ -1,0 +1,273 @@
+<!doctype html><meta charset="utf-8"><title>GD17 · EEG</title><style>body{max-width:1040px;margin:40px auto;padding:0 18px;background:#eff5fa;color:#152841;font:17px/1.55 Segoe UI,Arial}article{background:white;padding:18px;margin:18px 0;border-radius:14px}button{background:#007a70;color:white;border:none;padding:12px 18px;border-radius:8px;cursor:pointer;font-weight:bold}pre{overflow:auto;background:#102239;color:#d9f4fa;padding:16px;font:14px/1.55 Consolas,monospace}h2{font-size:19px}small{color:#08776d}</style><small>BIOSIGNAL DSP / GD17</small><h1>Trích xuất đặc trưng EEG</h1>Chép lần lượt Cell 38–41 vào cuối notebook hiện tại. Cần Drive đã có Data, metadata GD12 và các bảng GD13. Cell 39 lưu phổ theo người. Cell 40 chạy 19 kênh mỗi người. Gửi GD17_Review.zip sau Cell 41. Không huấn luyện ở giai đoạn này.<script>async function cp(b){let e=b.nextElementSibling;try{await navigator.clipboard.writeText(e.textContent);b.innerText='Đã sao chép'}catch{window.getSelection().selectAllChildren(e);b.innerText='Nhấn Ctrl+C'}}</script><article><h2>38. Kiểm tra nguồn EEG, phân tập GD12 và danh sách epoch GD13</h2><button onclick="cp(this)">Sao chép Cell 38</button><pre># 38. Kiểm tra nguồn EEG, phân tập GD12 và danh sách epoch GD13
+import sys, subprocess, importlib.util, json, hashlib, io, zipfile, platform
+from pathlib import Path
+from importlib.metadata import version
+for pkg,ver in [(&#x27;mne&#x27;,&#x27;1.13.2&#x27;),(&#x27;fooof&#x27;,&#x27;1.1.1&#x27;)]:
+    if importlib.util.find_spec(pkg) is None:
+        subprocess.check_call([sys.executable,&#x27;-m&#x27;,&#x27;pip&#x27;,&#x27;install&#x27;,&#x27;-q&#x27;,pkg+&#x27;==&#x27;+ver])
+import numpy as np, pandas as pd, scipy, scipy.signal as sig17, mne, matplotlib.pyplot as plt
+from scipy.integrate import trapezoid
+from scipy.special import xlogy
+from fooof import FOOOF
+from fooof.core.errors import FOOOFError
+from tqdm.auto import tqdm
+from IPython.display import display
+
+root17 = Path(&#x27;/content/drive/MyDrive/BioSignal_DSP&#x27;)
+if not root17.is_dir():
+    from google.colab import drive
+    drive.mount(&#x27;/content/drive&#x27;)
+split17,run17 = &#x27;7592f7489416&#x27;,&#x27;801409c09f&#x27;
+meta17 = root17/&#x27;01_Datasets/metadata&#x27;
+sdir17 = meta17/&#x27;splits&#x27;/split17
+src17 = root17/&#x27;05_Results/GD13&#x27;/split17/run17
+def hash17(b):
+    return hashlib.sha256(b).hexdigest()
+def read17(p):
+    return json.loads(p.read_text(encoding=&#x27;utf-8-sig&#x27;))
+def put17(p,b):
+    tmp = p.with_suffix(p.suffix+&#x27;.tmp&#x27;)
+    tmp.write_bytes(b)
+    tmp.replace(p)
+def json17(p,obj):
+    put17(p,json.dumps(obj,ensure_ascii=False,indent=2,allow_nan=False).encode())
+def csv17(p,df):
+    put17(p,df.to_csv(index=False).encode(&#x27;utf-8-sig&#x27;))
+def require17(ok,msg):
+    if not ok: raise ValueError(msg)
+
+gd17 = read17(src17/&#x27;config.json&#x27;)
+report13_17 = read17(src17/&#x27;summary.json&#x27;)
+require17(hash17(json.dumps(gd17,sort_keys=True).encode())[:10]==run17 and gd17[&#x27;split&#x27;]==split17
+          and report13_17[&#x27;run&#x27;]==run17 and report13_17[&#x27;status&#x27;]==&#x27;COMPLETE&#x27;,&#x27;Sai nguồn GD13&#x27;)
+require17(gd17[&#x27;eeg_hz&#x27;]==[.5,45] and gd17[&#x27;epoch_s&#x27;]==10 and gd17[&#x27;overlap_s&#x27;]==5,&#x27;Sai cấu hình epoch&#x27;)
+manifest17 = meta17/&#x27;eeg_manifest.csv&#x27;
+sf17 = sdir17/&#x27;eeg_splits.csv&#x27;
+require17(hash17(sf17.read_bytes())==gd17[&#x27;split_hashes&#x27;][1] and
+          hash17(manifest17.read_bytes())==read17(sdir17/&#x27;gd12_summary.json&#x27;)[&#x27;input_hashes&#x27;][&#x27;eeg&#x27;],&#x27;Sai hash GD12&#x27;)
+id17 = &#x27;participant_id&#x27;
+idx17 = pd.read_csv(sf17).sort_values(id17).reset_index(drop=True)
+ids17 = idx17[id17].tolist()
+people17 = idx17.merge(pd.read_csv(manifest17),on=[id17,&#x27;Group&#x27;],validate=&#x27;one_to_one&#x27;)
+require17(len(people17)==65 and people17.signal_hash.is_unique and people17[id17].is_unique
+          and idx17.Group.value_counts().to_dict()=={&#x27;A&#x27;:36,&#x27;C&#x27;:29}
+          and idx17.outer_fold.value_counts().to_dict()==dict.fromkeys(range(1,6),13),&#x27;Sai ID, nhóm hoặc fold&#x27;)
+for i in range(1,6):
+    col = idx17[f&#x27;inner_for_outer_{i}&#x27;]
+    require17(col.eq(0).equals(idx17.outer_fold.eq(i)) and set(col)==set(range(5)),&#x27;Lệch fold trong&#x27;)
+ep17 = pd.read_csv(src17/&#x27;eeg_epochs.csv&#x27;,keep_default_na=False)
+qc17 = pd.read_csv(src17/&#x27;eeg_quality.csv&#x27;).set_index(id17).loc[ids17].copy()
+require17(ep17.usable.isin([0,1]).all() and set(ep17[id17])==set(ids17)
+          and not ep17.duplicated([id17,&#x27;start_sample&#x27;]).any(),&#x27;Sai bảng epoch&#x27;)
+ep17[&#x27;usable&#x27;] = ep17.usable.astype(bool)
+counts17 = ep17.groupby(id17).usable.agg([&#x27;size&#x27;,&#x27;sum&#x27;]).loc[ids17]
+require17(np.array_equal(counts17.values,qc17[[&#x27;epochs&#x27;,&#x27;usable&#x27;]].values)
+          and (len(ep17),int(ep17.usable.sum()))==(10550,8041),&#x27;Số epoch khác GD13&#x27;)
+files17 = list((root17/&#x27;01_Datasets/EEG/Data&#x27;).rglob(&#x27;*.set&#x27;))
+paths17 = {p.stem.split(&#x27;_&#x27;)[0]:p for p in files17}
+require17(len(files17)==len(paths17) and set(ids17)&lt;=set(paths17),&#x27;Kiểm tra lối tắt EEG/Data và ID trùng&#x27;)
+ch17 = gd17[&#x27;eeg_channels&#x27;]
+require17(len(set(ch17))==len(ch17)==19,&#x27;Sai điện cực&#x27;)
+bands17 = [&#x27;delta&#x27;,&#x27;theta&#x27;,&#x27;alpha&#x27;,&#x27;beta&#x27;,&#x27;gamma&#x27;]
+edges17 = [.5,4,8,13,25,45]
+fitcfg17 = dict(peak_width_limits=[1.,8.],max_n_peaks=6,min_peak_height=.1,peak_threshold=2.,aperiodic_mode=&#x27;fixed&#x27;)
+cfg17 = dict(revision=&#x27;gd17.1&#x27;,split=split17,source13=run17,fs=500,channels=ch17,
+    input_hashes={p.name:hash17(p.read_bytes()) for p in [sf17,manifest17,src17/&#x27;eeg_epochs.csv&#x27;,src17/&#x27;eeg_quality.csv&#x27;]},
+    gd13=gd17,welch=dict(window=&#x27;hann&#x27;,nperseg=2000,noverlap=1000,nfft=2000,detrend=&#x27;constant&#x27;,scaling=&#x27;density&#x27;),
+    aggregation=&#x27;mean PSD over usable epochs per participant and channel&#x27;,bands=bands17,edges_hz=edges17,
+    rbp=&#x27;trapezoid band power / integral 0.5–45 Hz&#x27;,fooof=fitcfg17,fit_hz=[1.5,39.5],
+    versions={p:version(p) for p in [&#x27;mne&#x27;,&#x27;numpy&#x27;,&#x27;scipy&#x27;,&#x27;pandas&#x27;,&#x27;fooof&#x27;]})
+tag17 = hash17(json.dumps(cfg17,sort_keys=True).encode())[:12]
+dest17 = root17/&#x27;03_Features/EEG&#x27;/split17/tag17
+out17 = root17/&#x27;05_Results/GD17&#x27;/split17/tag17
+cache17 = out17/&#x27;checkpoints&#x27;
+for folder in (dest17,cache17): folder.mkdir(parents=True,exist_ok=True)
+json17(out17/&#x27;config.json&#x27;,cfg17)
+qc17[&#x27;retained&#x27;] = qc17.usable/qc17.epochs
+qc17[&#x27;review&#x27;] = (qc17.usable&lt;10)|(qc17.retained&lt;.5)
+print(&#x27;GD17&#x27;,tag17,&#x27;• Epoch đạt&#x27;,int(ep17.usable.sum()),&#x27;/&#x27;,len(ep17),&#x27;• FTD ngoài phạm vi&#x27;)
+display(pd.crosstab(idx17.outer_fold,idx17.Group,margins=True),qc17.nsmallest(8,&#x27;retained&#x27;)[[&#x27;epochs&#x27;,&#x27;usable&#x27;,&#x27;retained&#x27;,&#x27;review&#x27;]])
+print(&#x27;Cờ xem xét khi dưới 10 epoch đạt hoặc giữ dưới 50%. Không tự loại người.&#x27;)
+</pre></article><article><h2>39. Lọc theo GD13, kiểm tra từng epoch và tính Welch PSD cho từng người</h2><button onclick="cp(this)">Sao chép Cell 39</button><pre># 39. Lọc theo GD13, kiểm tra từng epoch và tính Welch PSD cho từng người
+def psd_person17(row):
+    key = row.participant_id
+    with mne.io.read_raw_eeglab(paths17[key],preload=True,verbose=False) as raw:
+        x = raw.get_data()
+        require17(raw.ch_names==ch17 and raw.info[&#x27;sfreq&#x27;]==500 and x.shape==(19,row.n_samples)
+                  and hash17(x.tobytes())==row.signal_hash,&#x27;Lệch tín hiệu GD12 &#x27;+key)
+        events = [(round((t-raw.first_time)*500),max(1,round(d*500)),str(s).lower())
+                  for t,d,s in zip(raw.annotations.onset,raw.annotations.duration,raw.annotations.description)]
+    x *= 1e6
+    n = x.shape[1]
+    bad = np.zeros(n,bool)
+    cuts = {0,n}
+    for a,d,label in events:
+        if &#x27;boundary&#x27; in label or label.startswith(&#x27;bad&#x27;):
+            b = a+d
+            cuts.update(j for j in (a,b) if 0&lt;j&lt;n)
+            bad[max(a-500,0):max(0,min(b+500,n))] = True
+    y = np.zeros_like(x)
+    sos = sig17.butter(gd17[&#x27;order&#x27;],gd17[&#x27;eeg_hz&#x27;],btype=&#x27;bandpass&#x27;,fs=500,output=&#x27;sos&#x27;)
+    edges = sorted(cuts)
+    for a,b in zip(edges,edges[1:]):
+        if b-a&lt;1000: bad[a:b]=True
+        else: y[:,a:b] = sig17.sosfiltfilt(sos,x[:,a:b],axis=-1)
+    require17(np.isfinite(y).all(),&#x27;Lỗi lọc &#x27;+key)
+    table = ep17[ep17[id17]==key].sort_values(&#x27;start_sample&#x27;)
+    require17(np.array_equal(table.start_sample,np.arange(0,n-4999,2500)),&#x27;Lệch mốc epoch &#x27;+key)
+    total = np.zeros((19,179))
+    used = 0
+    for e in table.itertuples():
+        a,b = e.start_sample,e.stop_exclusive
+        require17(b==a+5000 and b&lt;=n,&#x27;Lệch độ dài epoch&#x27;)
+        seg = y[:,a:b]
+        ptp = np.ptp(seg,axis=1)
+        jump = np.abs(np.diff(x[:,a:b],axis=1)).max()
+        ok = not (bad[a:b].any() or ptp.max()&gt;gd17[&#x27;ptp_uv&#x27;] or ptp.min()&lt;gd17[&#x27;flat_uv&#x27;] or jump&gt;gd17[&#x27;jump_uv&#x27;])
+        require17(ok==e.usable,f&#x27;{key} • epoch {a} khác GD13&#x27;)
+        if not ok: continue
+        f,p = sig17.welch(seg,fs=500,axis=-1,**cfg17[&#x27;welch&#x27;])
+        total += p[:,2:181]
+        used += 1
+    require17(used==qc17.loc[key,&#x27;usable&#x27;],&#x27;Sai số epoch &#x27;+key)
+    return total/used if used else np.full_like(total,np.nan)
+
+freq17 = np.arange(2,181)/4
+def load17(row):
+    key = row.participant_id
+    path = cache17/(key+&#x27;.npz&#x27;)
+    if not path.exists():
+        p = psd_person17(row)
+        buf = io.BytesIO()
+        np.savez_compressed(buf,psd=p,tag=tag17,key=key,signal=row.signal_hash)
+        put17(path,buf.getvalue())
+    with np.load(io.BytesIO(path.read_bytes()),allow_pickle=False) as z:
+        require17((z[&#x27;key&#x27;].item(),z[&#x27;tag&#x27;].item(),z[&#x27;signal&#x27;].item())==(key,tag17,row.signal_hash),&#x27;Sai checkpoint &#x27;+key)
+        p = z[&#x27;psd&#x27;]
+    valid = np.isfinite(p).all() and (p&gt;0).all() if qc17.loc[key,&#x27;usable&#x27;] else np.isnan(p).all()
+    require17(p.shape==(19,len(freq17)) and valid,&#x27;PSD không hợp lệ &#x27;+key)
+    return p
+
+psds17 = {r.participant_id:load17(r) for r in tqdm(people17.itertuples(),total=len(ids17),desc=&#x27;Welch • người&#x27;)}
+demo17 = &#x27;sub-002&#x27; if qc17.loc[&#x27;sub-002&#x27;,&#x27;usable&#x27;] else qc17.usable.idxmax()
+fig39,ax = plt.subplots(figsize=(10,3.6))
+for channel in [&#x27;Fp1&#x27;,&#x27;Cz&#x27;,&#x27;O1&#x27;]:
+    ax.semilogy(freq17,psds17[demo17][ch17.index(channel)],label=channel)
+ax.set(title=f&#x27;{demo17} • Welch PSD trung bình trên các epoch đạt&#x27;,xlabel=&#x27;Tần số (Hz)&#x27;,ylabel=&#x27;PSD (µV²/Hz)&#x27;)
+ax.legend()
+ax.grid(alpha=.2)
+fig39.tight_layout()
+fig39.savefig(out17/&#x27;welch.png&#x27;,dpi=150)
+plt.show()
+print(&#x27;PSD theo người × kênh × tần số:&#x27;,len(psds17),19,len(freq17),&#x27;• Δf = 0,25 Hz&#x27;)
+</pre></article><article><h2>40. Công suất, RBP, tỷ số, entropy và FOOOF trên phổ trung bình từng kênh</h2><button onclick="cp(this)">Sao chép Cell 40</button><pre># 40. Công suất, RBP, tỷ số, entropy và FOOOF trên phổ trung bình từng kênh
+abs17 = [&#x27;power_&#x27;+b for b in bands17]
+rel17 = [&#x27;rbp_&#x27;+b for b in bands17]
+foo17 = [&#x27;offset&#x27;,&#x27;exponent&#x27;,&#x27;alpha_cf_hz&#x27;,&#x27;alpha_pw_log10&#x27;,&#x27;alpha_bw_hz&#x27;]
+fields17 = abs17+rel17+[&#x27;theta_alpha&#x27;,&#x27;delta_alpha&#x27;,&#x27;slow_fast&#x27;,&#x27;entropy&#x27;]+foo17
+def channel17(key,ch,p):
+    rec = dict(participant_id=key,channel=ch,fit_status=&#x27;no_epoch&#x27;,error=&#x27;&#x27;,r2=np.nan,mae=np.nan)
+    rec.update(dict.fromkeys(fields17,np.nan))
+    if not qc17.loc[key,&#x27;usable&#x27;]: return rec
+    def area(a,b):
+        mask = (freq17&gt;=a)&amp;(freq17&lt;=b)
+        return trapezoid(p[mask],x=freq17[mask])
+    bp = np.array([area(a,b) for a,b in zip(edges17,edges17[1:])])
+    rbp = bp/area(.5,45)
+    require17(np.isclose(rbp.sum(),1,atol=1e-9,rtol=0),&#x27;Tổng RBP lệch 1&#x27;)
+    rec.update(zip(abs17,bp))
+    rec.update(zip(rel17,rbp))
+    de,th,al,be,ga = bp
+    u = p/p.sum()
+    rec.update(theta_alpha=th/al,delta_alpha=de/al,slow_fast=(de+th)/(al+be),
+               entropy=-xlogy(u,u).sum()/np.log(len(u)))
+    fm = FOOOF(**fitcfg17,verbose=False)
+    try:
+        fm.fit(freq17.copy(),p.copy(),cfg17[&#x27;fit_hz&#x27;])
+        if not fm.has_model or not np.isfinite([*fm.aperiodic_params_,fm.r_squared_,fm.error_]).all():
+            raise ValueError(&#x27;FOOOF không hội tụ&#x27;)
+        rec.update(offset=fm.aperiodic_params_[0],exponent=fm.aperiodic_params_[1],
+                   r2=fm.r_squared_,mae=fm.error_,fit_status=&#x27;no_alpha&#x27;)
+        peaks = [peak for peak in fm.peak_params_ if 8&lt;=peak[0]&lt;=13 and np.isfinite(peak).all()]
+        if peaks:
+            rec.update(zip(foo17[2:],max(peaks,key=lambda peak:peak[1])))
+            rec[&#x27;fit_status&#x27;]=&#x27;alpha&#x27;
+    except (FOOOFError,RuntimeError,ValueError,FloatingPointError,np.linalg.LinAlgError) as exc:
+        rec.update(fit_status=&#x27;failed&#x27;,error=str(exc)[:180])
+    return rec
+
+long17 = pd.DataFrame([channel17(key,ch,p) for key in tqdm(ids17,desc=&#x27;FOOOF • người&#x27;)
+                       for ch,p in zip(ch17,psds17[key])])
+require17(len(long17)==len(ids17)*19 and not long17.duplicated([id17,&#x27;channel&#x27;]).any(),&#x27;Sai số kênh&#x27;)
+require17(long17.fit_status.isin([&#x27;alpha&#x27;,&#x27;no_alpha&#x27;]).any(),&#x27;Không có mô hình phổ hợp lệ&#x27;)
+full17 = long17.set_index([id17,&#x27;channel&#x27;])[fields17].unstack(&#x27;channel&#x27;).reindex(index=ids17,
+    columns=pd.MultiIndex.from_product([fields17,ch17]))
+full17.columns = [f&#x27;{field}_{ch}&#x27; for field,ch in full17.columns]
+compact17 = long17.groupby(id17)[fields17].median().loc[ids17]
+compact17.columns = [&#x27;median_&#x27;+c for c in fields17]
+print(&#x27;Số kênh theo trạng thái • no_alpha = fit được nhưng thiếu đỉnh Alpha&#x27;)
+display(long17.fit_status.value_counts().to_frame(&#x27;n&#x27;),long17[[&#x27;r2&#x27;,&#x27;mae&#x27;]].describe().round(4))
+print(&#x27;Ví dụ&#x27;,demo17)
+display(long17.loc[long17.participant_id.eq(demo17),[&#x27;channel&#x27;]+rel17+[&#x27;theta_alpha&#x27;,&#x27;entropy&#x27;,&#x27;exponent&#x27;,&#x27;alpha_cf_hz&#x27;,&#x27;r2&#x27;]].round(4))
+fig40,ax=plt.subplots(figsize=(11,4))
+example17 = long17[long17.participant_id.eq(demo17)].set_index(&#x27;channel&#x27;)[rel17]
+(example17*100).plot.bar(stacked=True,ax=ax,width=.8)
+ax.legend(bands17,ncol=5,loc=&#x27;upper center&#x27;,bbox_to_anchor=(.5,1.16))
+ax.set(xlabel=&#x27;Điện cực&#x27;,ylabel=&#x27;RBP (%)&#x27;,ylim=(0,100))
+fig40.tight_layout()
+fig40.savefig(out17/&#x27;rbp.png&#x27;,dpi=150)
+plt.show()
+</pre></article><article><h2>41. Kiểm tra thiếu dữ liệu, giữ nguyên phân tập và xuất báo cáo GD17</h2><button onclick="cp(this)">Sao chép Cell 41</button><pre># 41. Kiểm tra thiếu dữ liệu, giữ nguyên phân tập và xuất báo cáo GD17
+for frame,width in [(full17,361),(compact17,19)]:
+    frame.index.name=id17
+    require17(frame.shape==(len(ids17),width) and frame.index.tolist()==ids17
+              and frame.columns.is_unique and not np.isinf(frame.to_numpy()).any(),&#x27;Sai ma trận đặc trưng&#x27;)
+    require17(frame.isna().all(axis=1).equals(qc17.usable.eq(0)),&#x27;Sai trạng thái người không có epoch&#x27;)
+valid17 = long17[long17.fit_status!=&#x27;no_epoch&#x27;]
+require17(np.isfinite(valid17[fields17[:14]].to_numpy()).all()
+          and valid17.entropy.between(0,1+1e-10).all(),&#x27;Lỗi công suất hoặc entropy&#x27;)
+require17(long17.alpha_cf_hz.notna().equals(long17.fit_status.eq(&#x27;alpha&#x27;)),&#x27;Lỗi đỉnh Alpha&#x27;)
+audit17 = qc17[[&#x27;epochs&#x27;,&#x27;usable&#x27;,&#x27;retained&#x27;,&#x27;review&#x27;]].copy()
+for st in [&#x27;alpha&#x27;,&#x27;no_alpha&#x27;,&#x27;failed&#x27;,&#x27;no_epoch&#x27;]:
+    audit17[st] = long17.fit_status.eq(st).groupby(long17.participant_id).sum().loc[ids17]
+audit17[&#x27;missing_compact&#x27;] = compact17.isna().sum(axis=1)
+audit17[&#x27;review&#x27;] |= (audit17.failed&gt;0)|(audit17.missing_compact&gt;0)
+missing17 = long17[fields17].isna().sum().rename(&#x27;missing_channels&#x27;).to_frame()
+missing17[&#x27;missing_people_compact&#x27;] = compact17.isna().sum().values
+missing17.index.name=&#x27;feature&#x27;
+schema17 = dict(config=cfg17,tag=tag17,columns=full17.columns.tolist(),compact_columns=compact17.columns.tolist(),
+    units=&#x27;power µV², RBP fraction, alpha_cf and alpha_bw Hz, alpha_pw log10 above background, offset log10 PSD&#x27;,
+    ratios=[&#x27;theta / alpha&#x27;,&#x27;delta / alpha&#x27;,&#x27;(delta + theta) / (alpha + beta)&#x27;],
+    entropy=&#x27;Shannon / ln(179) over normalized linear PSD bins 0.5–45 Hz&#x27;,
+    alpha=&#x27;strongest peak 8–13 Hz on mean PSD. Missing peaks and failed fits remain NaN&#x27;,
+    compact=&#x27;per-feature median across available channels. Median RBPs need not sum to one&#x27;,
+    folds=&#x27;keep participant_id and all labels/folds separate. Fit imputation/selection inside train folds only&#x27;)
+csv17(dest17/&#x27;eeg_index.csv&#x27;,idx17)
+csv17(dest17/&#x27;eeg_features.csv&#x27;,full17.reset_index())
+csv17(dest17/&#x27;eeg_compact.csv&#x27;,compact17.reset_index())
+csv17(dest17/&#x27;eeg_channels.csv&#x27;,long17)
+json17(dest17/&#x27;eeg_feature_schema.json&#x27;,schema17)
+csv17(out17/&#x27;participant_quality.csv&#x27;,audit17.reset_index())
+csv17(out17/&#x27;missing.csv&#x27;,missing17.reset_index())
+featfiles17 = [&#x27;eeg_features.csv&#x27;,&#x27;eeg_compact.csv&#x27;,&#x27;eeg_channels.csv&#x27;,&#x27;eeg_index.csv&#x27;,&#x27;eeg_feature_schema.json&#x27;]
+summary17 = dict(stage=&#x27;GD17&#x27;,status=&#x27;REVIEW&#x27;,tag=tag17,split=split17,people=len(ids17),
+    group_counts={str(k):int(v) for k,v in idx17.Group.value_counts().items()},epochs=int(ep17.usable.sum()),
+    no_epochs=audit17.index[audit17.usable==0].tolist(),review_count=int(audit17.review.sum()),
+    fits={k:int(audit17[k].sum()) for k in [&#x27;alpha&#x27;,&#x27;no_alpha&#x27;,&#x27;failed&#x27;,&#x27;no_epoch&#x27;]},
+    features=361,compact=19,trained=False,sha256={n:hash17((dest17/n).read_bytes()) for n in featfiles17})
+json17(out17/&#x27;summary.json&#x27;,summary17)
+reportfiles17 = [&#x27;summary.json&#x27;,&#x27;participant_quality.csv&#x27;,&#x27;missing.csv&#x27;,&#x27;config.json&#x27;,&#x27;welch.png&#x27;,&#x27;rbp.png&#x27;]
+archive17 = out17/&#x27;GD17_Review.zip&#x27;
+with zipfile.ZipFile(archive17.with_suffix(&#x27;.tmp&#x27;),&#x27;w&#x27;,zipfile.ZIP_DEFLATED) as z:
+    for folder,names in [(dest17,featfiles17),(out17,reportfiles17)]:
+        for name in names: z.write(folder/name,name)
+with zipfile.ZipFile(archive17.with_suffix(&#x27;.tmp&#x27;)) as z:
+    require17(z.testzip() is None and len(z.namelist())==11,&#x27;ZIP lỗi&#x27;)
+    for name,digest in summary17[&#x27;sha256&#x27;].items():
+        require17(hash17(z.read(name))==digest,&#x27;Lỗi xuất &#x27;+name)
+archive17.with_suffix(&#x27;.tmp&#x27;).replace(archive17)
+display(missing17,audit17[audit17.review].sort_values(&#x27;usable&#x27;))
+print(&#x27;GD17 • REVIEW • đầy đủ&#x27;,full17.shape,&#x27;• gọn&#x27;,compact17.shape)
+print(&#x27;Số người không có epoch:&#x27;,summary17[&#x27;no_epochs&#x27;],&#x27;• FOOOF:&#x27;,summary17[&#x27;fits&#x27;])
+print(&#x27;Đặc trưng:&#x27;,dest17,&#x27;\nZIP để review:&#x27;,archive17)
+print(&#x27;Dừng ở GD17. Chưa bù thiếu, chọn biến hoặc huấn luyện ML.&#x27;)</pre></article>

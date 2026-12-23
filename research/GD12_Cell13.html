@@ -1,0 +1,125 @@
+<!doctype html><meta charset=utf-8><title>BioSignal DSP · GD12</title><style>body{max-width:960px;margin:42px auto;padding:0 24px;font:17px/1.6 Segoe UI;color:#132940;background:#f3f7fa}article{background:white;border:1px solid #cedbe5;border-radius:14px;padding:18px;margin:18px 0}button{float:right;border:none;border-radius:8px;padding:12px 16px;background:#00695c;color:white;cursor:pointer}pre{overflow:auto;background:#102339;color:#deefff;padding:14px;max-height:340px;font:14px/1.5 Consolas}summary{cursor:pointer;color:#00695c}h2{font-size:19px;margin:4px 0 12px}</style>
+<h1>GD12 · Chốt phân tập</h1><p>Thêm một ô mã sau bảng 15 PASS / 1 REVIEW trong notebook hiện tại. Nếu Colab vừa khởi động lại, kết nối Drive trước. Ô này đọc hai manifest đã tạo, không đọc lại tín hiệu gốc.</p>
+<script>async function copy(b){const p=document.querySelector('pre');try{await navigator.clipboard.writeText(p.textContent);b.textContent='Đã sao chép'}catch{p.parentNode.open=true;window.getSelection().selectAllChildren(p);b.textContent='Nhấn Ctrl + C'}}</script>
+<article><button onclick="copy(this)">Sao chép Cell 13</button><h2>ECG 80/20 · EEG 5 vòng ngoài × 4 vòng trong</h2><details><summary>Xem mã</summary><pre>#@title GD12.10–12.11 | Chốt dữ liệu, chia tập và kiểm tra rò rỉ
+from pathlib import Path
+import json, hashlib
+import pandas as pd
+import numpy as np
+import sklearn
+from sklearn.model_selection import StratifiedKFold, train_test_split
+
+ROOT = Path(&#x27;/content/drive/MyDrive/BioSignal_DSP&#x27;)
+META = ROOT / &#x27;01_Datasets/metadata&#x27;
+OUT = ROOT / &#x27;05_Results/GD12&#x27;
+SEED = 42
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+def manifest(name, key, label, counts, fs, channels):
+    path = META / f&#x27;{name}_manifest.csv&#x27;
+    d = pd.read_csv(path).sort_values(key).reset_index(drop=True)
+    require(d[key].is_unique and d[key].notna().all(), f&#x27;{name}: ID lỗi&#x27;)
+    require(len(d)==sum(counts.values()) and d[label].value_counts().to_dict()==counts,
+            f&#x27;{name}: số bản ghi hoặc nhãn khác GD12&#x27;)
+    require(d.signal_hash.str.fullmatch(&#x27;[0-9a-f]{64}&#x27;, na=False).all(), &#x27;Hash lỗi&#x27;)
+    require(d.fs.eq(fs).all() and d.n_channels.eq(channels).all() and
+            d.duration_sec.gt(0).all() and np.isfinite(d.duration_sec).all(),
+            f&#x27;{name}: kiểm tra tần số, số kênh và thời lượng&#x27;)
+    return d
+
+ecg = manifest(&#x27;ecg&#x27;,&#x27;record_id&#x27;,&#x27;label&#x27;,{&#x27;N&#x27;:5076,&#x27;A&#x27;:758,&#x27;O&#x27;:2415,&#x27;~&#x27;:279},300,1)
+eeg = manifest(&#x27;eeg&#x27;,&#x27;participant_id&#x27;,&#x27;Group&#x27;,{&#x27;A&#x27;:36,&#x27;C&#x27;:29,&#x27;F&#x27;:23},500,19)
+require(ecg.flatline.eq(False).all(), &#x27;ECG phẳng&#x27;)
+require(eeg.signal_hash.is_unique and eeg.flat_channels.eq(0).all() and
+        eeg.channel_match.eq(True).all() and eeg.channel_order_match.eq(True).all(),
+        &#x27;Kiểm tra lại trùng lặp hoặc điện cực EEG&#x27;)
+
+# Mỗi tín hiệu chỉ có một đại diện. Cách ly cả nhóm nếu nhãn mâu thuẫn.
+h = ecg.groupby(&#x27;signal_hash&#x27;)
+conflict = h.label.transform(&#x27;nunique&#x27;).gt(1)
+ecg[&#x27;action&#x27;] = np.select([conflict,ecg.signal_hash.duplicated()],
+                          [&#x27;review_conflict&#x27;,&#x27;duplicate&#x27;],default=&#x27;keep&#x27;)
+ecg[&#x27;representative&#x27;] = h.record_id.transform(&#x27;first&#x27;).mask(conflict)
+dup = ecg.loc[ecg.signal_hash.duplicated(False),
+              [&#x27;record_id&#x27;,&#x27;label&#x27;,&#x27;action&#x27;,&#x27;representative&#x27;,&#x27;signal_hash&#x27;]]
+print(&#x27;1. Đối chiếu bản trùng ECG&#x27;)
+display(dup.drop(columns=&#x27;signal_hash&#x27;))
+clean = ecg[ecg.action.eq(&#x27;keep&#x27;)].copy()
+require(clean.signal_hash.is_unique and len(clean)+sum(ecg.action!=&#x27;keep&#x27;)==len(ecg),
+        &#x27;Sai số bản ghi sau xử lý&#x27;)
+require(set(clean.label)==set(&#x27;NAO~&#x27;),&#x27;Thiếu lớp ECG&#x27;)
+
+# Chia một lần cho cả hai bài toán. Test được giữ riêng đến khi chốt mô hình.
+train, test = train_test_split(clean, test_size=0.20, stratify=clean.label, random_state=SEED)
+require(set(train.signal_hash).isdisjoint(test.signal_hash),&#x27;Trùng ECG giữa train/test&#x27;)
+clean[&#x27;split&#x27;] = np.where(clean.index.isin(test.index),&#x27;test&#x27;,&#x27;train&#x27;)
+clean[&#x27;cv_fold&#x27;] = 0
+def folds(d, col, k, seed):
+    result = np.zeros(len(d),dtype=int)
+    cv = StratifiedKFold(k,shuffle=True,random_state=seed)
+    for i,(a,b) in enumerate(cv.split(d,d[col]),1):
+        require(set(d.iloc[a][col])==set(d[col])==set(d.iloc[b][col]),&#x27;Fold thiếu lớp&#x27;)
+        result[b] = i
+    require((result&gt;0).all(),&#x27;Thiếu fold&#x27;)
+    return result
+
+clean.loc[train.index,&#x27;cv_fold&#x27;] = folds(train,&#x27;label&#x27;,5,SEED)
+require(clean.cv_fold.eq(0).equals(clean.split.eq(&#x27;test&#x27;)),&#x27;Sai fold ECG&#x27;)
+print(&#x27;2. ECG • Bốn lớp, chỉ lấy N và A cho phiên bản nhị phân&#x27;)
+display(pd.crosstab(clean.label,clean.split,margins=True))
+print(&#x27;Số hash duy nhất&#x27;,ecg.signal_hash.nunique(),&#x27;• Số bản cách ly&#x27;,int(conflict.sum()))
+
+# Đánh dấu thời lượng ngoại lệ để xem lại, không loại theo thời lượng.
+group = eeg.groupby(&#x27;Group&#x27;).duration_sec
+q1,q3 = [group.transform(&#x27;quantile&#x27;,q) for q in (0.25,0.75)]
+eeg[&#x27;outlier&#x27;] = ~eeg.duration_sec.between(q1-1.5*(q3-q1),q3+1.5*(q3-q1))
+eeg[&#x27;epochs_10s_5s&#x27;] = ((eeg.n_samples-5000)//2500+1).clip(lower=0)
+print(&#x27;3. EEG • Thời lượng ngoại lệ (giây), số epoch dự kiến trước lọc&#x27;)
+display(eeg.loc[eeg.outlier,[&#x27;participant_id&#x27;,&#x27;Group&#x27;,&#x27;duration_sec&#x27;,&#x27;epochs_10s_5s&#x27;]])
+
+# Mỗi người thuộc đúng một fold ngoài. Chọn tham số bằng 4 fold trong.
+ac = eeg.loc[eeg.Group.isin([&#x27;A&#x27;,&#x27;C&#x27;]),[&#x27;participant_id&#x27;,&#x27;Group&#x27;]].copy()
+ac[&#x27;outer_fold&#x27;] = folds(ac,&#x27;Group&#x27;,5,SEED)
+for i in range(1,6):
+    mask = ac.outer_fold.ne(i)
+    col = f&#x27;inner_for_outer_{i}&#x27;
+    ac[col] = 0
+    ac.loc[mask,col] = folds(ac.loc[mask],&#x27;Group&#x27;,4,SEED+i)
+    require(ac[col].eq(0).equals(~mask),&#x27;Rò rỉ ở fold trong&#x27;)
+    require(set(ac.loc[mask,&#x27;participant_id&#x27;]).isdisjoint(ac.loc[~mask,&#x27;participant_id&#x27;]),
+            &#x27;Trùng người giữa train/test&#x27;)
+print(&#x27;4. EEG • Số người kiểm thử ở mỗi fold ngoài&#x27;)
+display(pd.crosstab(ac.outer_fold,ac.Group,margins=True))
+
+# Chỉ xuất ID, nhãn và phân tập cho ML. Lưu mỗi phiên bản riêng.
+ecg_split = clean[[&#x27;record_id&#x27;,&#x27;label&#x27;,&#x27;split&#x27;,&#x27;cv_fold&#x27;]]
+files = {&#x27;ecg_splits&#x27;:ecg_split, &#x27;eeg_splits&#x27;:ac}
+texts = {}
+for name, table in files.items():
+    texts[name+&#x27;.csv&#x27;] = table.to_csv(index=False)
+    texts[name+&#x27;.json&#x27;] = table.to_json(orient=&#x27;records&#x27;,indent=2)
+texts[&#x27;ecg_duplicate_review.csv&#x27;] = dup.to_csv(index=False)
+texts[&#x27;eeg_duration_review.csv&#x27;] = eeg[[&#x27;participant_id&#x27;,&#x27;Group&#x27;,&#x27;duration_sec&#x27;,&#x27;outlier&#x27;,&#x27;epochs_10s_5s&#x27;]].to_csv(index=False)
+summary = dict(seed=SEED, sklearn=sklearn.__version__, ecg_train=len(train), ecg_test=len(test),
+               ecg_conflict_records=int(conflict.sum()),eeg_people=len(ac),eeg_outer=5,eeg_inner=4,
+               status=&#x27;REVIEW&#x27; if conflict.any() else &#x27;PASS&#x27;,
+               input_hashes={s:hashlib.sha256((META/f&#x27;{s}_manifest.csv&#x27;).read_bytes()).hexdigest()
+                             for s in (&#x27;ecg&#x27;,&#x27;eeg&#x27;)})
+texts[&#x27;gd12_summary.json&#x27;] = json.dumps(summary,indent=2)
+version = hashlib.sha256(json.dumps(texts,sort_keys=True).encode()).hexdigest()[:12]
+dest = META / &#x27;splits&#x27; / version
+dest.mkdir(parents=True,exist_ok=True)
+for name, content in texts.items():
+    path = dest/name
+    if path.exists():
+        require(path.read_bytes()==content.encode(),f&#x27;File có sẵn khác nội dung: {name}&#x27;)
+    else:
+        path.write_bytes(content.encode())
+    require(path.read_bytes()==content.encode(),f&#x27;Lỗi ghi {name}&#x27;)
+print(&#x27;5. Kiểm tra phân tập đạt • Nhãn ECG:&#x27;,summary[&#x27;status&#x27;])
+print(&#x27;Đã lưu tại&#x27;,dest)
+print(&#x27;Dừng GD12 để review. Chưa huấn luyện.&#x27;)</pre></details></article>
+<p>ECG dùng cv_fold 1–5 cho tập train và 0 cho test. EEG dùng outer_fold để kiểm thử. Trong cột inner_for_outer_i, số 0 đánh dấu người thuộc tập kiểm thử của vòng i, 1–4 là các nhóm dùng chọn tham số.</p>
