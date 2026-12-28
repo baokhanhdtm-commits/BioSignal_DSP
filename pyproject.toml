@@ -16,7 +16,7 @@ where = ["src"]
 include = ["app*", "backend*", "labs*"]
 
 [tool.setuptools.package-data]
-app = ["assets/*.css"]
+app = ["assets/*.css", "assets/*.csv"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

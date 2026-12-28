@@ -5,6 +5,7 @@ from app.components.export_csv import csv
 from app.components.metrics import metrics
 from app.components.charts import header, heading, line, plot, window, TEAL, SLATE
 from app.components.data_selector import current
+from app.components.ecg_noise_benchmark import show_ecg_noise_benchmark
 from labs.Noise_Laboratory.noise_generation import NoiseConfig
 from backend.services.noise_service import benchmark_noise
 
@@ -19,6 +20,12 @@ def trial(token,_record,channel,cfg):
 
 
 slot = header("Thực nghiệm DSP","Noise Laboratory")
+mode = st.radio("Chế độ thực nghiệm", ["Thử trên một bản ghi", "Benchmark rung nhĩ"],
+                horizontal=True, key="noise_mode")
+if mode == "Benchmark rung nhĩ":
+    show_ecg_noise_benchmark()
+    st.stop()
+
 with st.container(border=True,key="panel0"):
     a,b,c,d = st.columns(4)
     kind = a.selectbox("Tín hiệu",["ECG","EEG"])

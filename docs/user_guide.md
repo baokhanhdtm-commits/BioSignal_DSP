@@ -1,17 +1,19 @@
 # Dùng website BioSignal DSP
 
-[Khởi động](installation.md)
+[Khởi động trên Windows](installation.md) · [Mở ứng dụng cục bộ](http://127.0.0.1:8501/)
 
-## Các trang
+## Thử nhanh trong phiên mới
 
+1. **Tổng quan** bắt đầu với bốn bộ đếm bằng 0. Dùng thanh bên để giữ cùng phiên. Tải lại trang có thể làm mất các bản đã nhập.
+2. Vào **Quản lý dữ liệu → Mẫu tham khảo**. Chọn **ECG mô phỏng · 300 Hz**, nhấn **Thêm mẫu vào phiên** rồi **Phân tích** ở dòng tương ứng. Chọn mẫu EEG mô phỏng 19 kênh để thử luồng EEG.
+3. Với tệp riêng, chọn **Tải từ máy tính**, chọn cùng lúc MAT và HEA trùng tên gốc hoặc SET và FDT nếu EEG lưu ngoài. Bấm **Nhập**, xem trước rồi chọn **Phân tích**. Với MAT rời hay CSV một cột, khai báo tần số và đơn vị đúng. [Giới hạn tải tệp và bộ nhớ](GD22_1_2.md).
+4. Khi chất lượng đạt, nhấn **Chạy phân tích tự động**. Nếu nút bị khóa, xem lý do ở phần chất lượng. Điểm RF và SVM phục vụ thực hành, chưa hiệu chuẩn thành xác suất bệnh. Mẫu mô phỏng dùng để thử thao tác.
 
-1. [Tổng quan](http://127.0.0.1:8501/) hiển thị đầu bản ghi hiện tại. Dùng thanh bên để chuyển trang trong cùng phiên.
-2. [ECG](http://127.0.0.1:8501/ecg) mở 118e24. Thử đổi bộ dò, kéo thanh thời gian và bật chồng tín hiệu gốc trong Tùy chỉnh. Biểu đồ RR theo cửa sổ. Thống kê và CSV dùng toàn bản ghi. Chấm xanh trên đồ thị chính là vị trí bộ dò trả về. Đồ thị PQRST dùng nhịp hợp lệ gần tâm cửa sổ, đã tinh chỉnh cực trị theo GD4. Chỉ số LAB 6 phục vụ thực hành.
-3. [EEG](http://127.0.0.1:8501/eeg) mở tín hiệu mô phỏng 3 kênh, 60 giây, seed 42. Nhấn nút vàng và chọn Tải sub-002 từ Drive để dùng bản ghi 19 kênh. Tệp được xác minh và dọn khỏi thư mục tạm sau khi đọc. Chọn kênh, độ dài epoch, chồng lấn và số thứ tự. Đồ thị đa kênh cho chọn tối đa 6 đường, tách biệt với kênh phân tích. CSV xuất kết quả mọi kênh của epoch và chế độ đang chọn. Muốn đối chiếu GD6, chọn Toàn bộ và Cz.
-4. [So sánh](http://127.0.0.1:8501/compare) dùng 4 ECG có nhãn cố định, 3 bộ dò, trước và sau lọc. Thay dung sai để tính lại. Chế độ EEG so sánh Welch SciPy, NeuroDSP, MNE trên cùng kênh của bản ghi hiện tại.
-5. [Thực nghiệm](http://127.0.0.1:8501/noise) dùng ECG hoặc EEG đã chọn. Thử điện lưới 50 Hz và SNR 10 dB trên 118e24 với lọc chặn dải. Mức cải thiện dự kiến khoảng 21,70 dB. Chọn Từng đoạn để nhập khoảng theo giây và đánh giá cả vùng ngoài. CSV gồm các vùng và đặc trưng toàn chuỗi.
+## Đọc kết quả
 
-Kéo trên đồ thị Plotly để phóng to, chọn Pan để dịch và nhấp đúp để đặt lại. Nhãn dữ liệu mô phỏng chỉ áp dụng cho mẫu EEG tạo tại chỗ. Dùng tệp tin cậy. CSV ECG một cột số không tiêu đề, MAT chứa vector val, SET liên tục kèm FDT cùng tên nếu cần. Chọn đúng tần số lấy mẫu ECG khi tải tệp cá nhân. Bản ghi đã chọn lưu trong RAM của phiên, tải lại trình duyệt có thể tạo phiên mới.
+- **Phân tích ECG** hiển thị đỉnh R, khoảng RR, BPM và PQRST. Thẻ **Tiền xử lý** thay đổi đồ thị và thống kê DSP. Mô hình Random Forest lấy tín hiệu gốc một kênh 300 Hz, đơn vị mV, rồi xử lý riêng. Xem 23 biến ở **Đặc trưng**. Điểm từ 0,39 cho nhãn AF, thấp hơn cho N. Mẫu Lab 118e24 ở 360 Hz dùng cho DSP.
+- **Phân tích EEG** cho chọn điện cực, độ dài epoch, chồng lấn và chế độ xem phổ. SVM dùng toàn bộ bản ghi 19 kênh 500 Hz, cửa sổ 10 giây và bước 5 giây. Để thử dữ liệu thật khi có mạng, mở **Quản lý dữ liệu → Google Drive → Tải sub-002 từ Drive**.
+- **So sánh thuật toán** đối chiếu ba bộ dò đỉnh R trước và sau lọc trên bốn bản ghi có chú thích. F1 ở đây đánh giá vị trí đỉnh R. Phần EEG so sánh Welch của SciPy, NeuroDSP và MNE.
+- **Thực nghiệm DSP** có hai chế độ. **Thử trên một bản ghi** cho chọn tín hiệu, dạng nhiễu, mức SNR và phạm vi rồi so sánh đáp ứng của các bộ lọc. **Benchmark rung nhĩ** mở bảng kết quả ngoại tuyến trên 1.167 bản PhysioNet 2017. Chọn 24, 12, 6 hoặc 0 dB để so trước và sau wavelet db4, xem số bản được phân loại, cần xem lại và lỗi.
 
-
-[Ảnh trang ECG](screenshots/GD8-ecg.png) · [EEG](screenshots/GD8-eeg.png) · [So sánh](screenshots/GD8-compare.png) · [Thực nghiệm](screenshots/GD8-noise.png) · [Kiểm thử cache EEG](testing.md)
+Kéo để phóng to đồ thị Plotly, nhấp đúp để đặt lại. Dùng nút tải CSV để lưu kết quả trước khi kết thúc phiên. [Điều kiện kiểm tra chất lượng](GD22_3.md) · [Kiểm thử](testing.md)
