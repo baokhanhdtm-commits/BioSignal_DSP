@@ -2,7 +2,7 @@
 
 Ứng dụng Streamlit phục vụ thực hành xử lý tín hiệu sinh học. Nhóm dùng cùng các hàm Python để phân tích ECG, EEG trên web và tái lập kết quả bằng dòng lệnh. Các chỉ số phục vụ học tập.
 
-![Trang tổng quan](docs/screenshots/GD8-home.png)
+Trong phiên mới, vào **Quản lý dữ liệu → Mẫu tham khảo → Thêm mẫu vào phiên → Phân tích** để thử nhanh. Cũng có thể tải cặp ECG MAT/HEA hoặc EEG SET kèm FDT nếu cần.
 
 ## Chạy trên Windows
 
@@ -24,9 +24,10 @@ Lần sau chỉ cần mở run_app.bat và truy cập [website cục bộ](http:
 
 | Trang | Nội dung | Điểm bắt đầu |
 |---|---|---|
-| Tổng quan | Xem trước hai bản ghi | [overview.py](src/app/pages/overview.py) |
-| ECG | Tiền xử lý, đỉnh R, RR, BPM, PQRST | [Lab 6](src/labs/Lab06_ECG/README.md) |
-| EEG | Epoch, Welch, RBP, FOOOF | [Lab 7](src/labs/Lab07_EEG/README.md) |
+| Tổng quan | Nhập tệp, xem thống kê phiên | [overview.py](src/app/pages/overview.py) |
+| Quản lý dữ liệu | Chọn mẫu, kiểm tra chất lượng và mở bản ghi | [library.py](src/app/pages/library.py) |
+| ECG | Tiền xử lý, đỉnh R, RR, BPM, PQRST và phân loại N/AF | [Lab 6](src/labs/Lab06_ECG/README.md) |
+| EEG | Epoch, Welch, RBP, FOOOF và phân loại A/C | [Lab 7](src/labs/Lab07_EEG/README.md) |
 | So sánh | 24 cấu hình ECG và ba cấu hình Welch | [comparison.py](src/app/pages/comparison.py) |
 | Thực nghiệm | Bốn loại nhiễu và sáu bộ lọc | [Noise Laboratory](src/labs/Noise_Laboratory/README.md) |
 
@@ -38,4 +39,4 @@ Thành viên phụ trách ECG hoặc EEG có thể làm theo từng chức năng
 - [Tám thực nghiệm](research/README.md) · [Kiểm thử](docs/testing.md) · [Dữ liệu](data/README.md)
 - [Bài đọc ECG tương tác](docs/tutorials/Lab06_ECG.html) có thể mở trực tiếp bằng trình duyệt sau khi tải về.
 
-[Kiểm tra kết quả khi đổi epoch EEG](docs/testing.md)
+[Điều kiện phân loại ECG và EEG](docs/GD22_3.md) · [Kiểm tra kết quả khi đổi epoch EEG](docs/testing.md)

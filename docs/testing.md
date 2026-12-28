@@ -9,7 +9,7 @@ Từ thư mục gốc với [dữ liệu đã khôi phục](../data/README.md), 
 
 Lệnh đầu kiểm tra unit, integration và interface. Lệnh thứ hai cần mạng, tải tạm EEG thật và đối chiếu với các bảng trong research. Các module tests.tools.verify_ecg, verify_eeg, verify_features và verify_noise hỗ trợ kiểm tra sâu từng phần.
 
-Để kiểm tra năm trang và bảy CSV, mở website trên cổng 8501. Dùng một môi trường riêng có Playwright và Chromium rồi chạy python tests/tools/verify_browser.py. Đặt biến DSP_PORT nếu dùng cổng khác.
+Kiểm tra giao diện sáu trang bằng `python -m pytest tests/interface -q` trong môi trường dự án. Các bài AppTest mô phỏng phiên Streamlit. Để kiểm tra bằng trình duyệt, làm theo [hướng dẫn sử dụng](user_guide.md). Script Playwright `tests/tools/verify_browser.py` vẫn dùng thứ tự năm trang và dữ liệu tự nạp của phiên bản cũ, nên chưa dùng để nghiệm thu giao diện hiện tại.
 
 ## Bộ nhớ đệm EEG
 
